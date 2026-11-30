@@ -530,6 +530,11 @@ var buildWorld = (function () {
           cannons[ci].userData.updateRecoil(dt);
         }
       }
+      for (var jgi = 0; jgi < jingals.length; jgi++) {
+        if (jingals[jgi] && jingals[jgi].userData && typeof jingals[jgi].userData.updateRecoil === 'function') {
+          jingals[jgi].userData.updateRecoil(dt);
+        }
+      }
       for (var msi = 0; msi < medicalStations.length; msi++) {
         var ms = medicalStations[msi];
         if (!ms || !ms.userData) continue;

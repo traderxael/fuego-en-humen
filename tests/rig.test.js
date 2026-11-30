@@ -185,3 +185,93 @@ test('saber, trabuco and ladder climb clips animate bones cleanly', () => {
   anim.update(0.25);
   assert.ok(rig.byName.thighR.quaternion.length() > 0.99);
 });
+
+test('stepSpring converges cleanly without NaN even at coarse dt', () => {
+  const s = RigAnim.createSpring(0);
+  s.vel = 4.5;
+  for (let i = 0; i < 60; i++) RigAnim.stepSpring(s, 0, 200, 20, 0.05);
+  assert.ok(Number.isFinite(s.pos) && Number.isFinite(s.vel));
+  assert.ok(Math.abs(s.pos) < 0.02, 'spring should settle near target 0');
+});
+
+test('solveArms tracks live weapon.p offsets, rotates wrists, and additive clips never double bone offsets', () => {
+  const vm = Rig.buildViewmodel({});
+  assert.ok(vm.weapon.userData.hammer, 'musket exposes articulated flintlock hammer');
+  assert.ok(vm.weapon.userData.pan, 'musket exposes priming pan');
+
+  const officerRig = Rig.buildSoldier({ faction: 'british', variant: 'officer' });
+  assert.equal(officerRig.weapon.userData.type, 'officer-saber', 'officer carries officer saber');
+
+  const pose = RigAnim.createPose(vm);
+  RigAnim.resetPose(pose, vm);
+  RigAnim.solveArms(vm, pose);
+  RigAnim.applyPose(vm, pose);
+  const handBefore = vm.byName.handR.getWorldPosition(new THREE.Vector3());
+
+  // Shift weapon forward/up: IK hand must track live weapon.p rather than static weaponRest.
+  RigAnim.resetPose(pose, vm);
+  RigAnim.offsetPos(pose, 'weapon', -0.08, 0.14, -0.10);
+  RigAnim.solveArms(vm, pose);
+  RigAnim.applyPose(vm, pose);
+  const handAfter = vm.byName.handR.getWorldPosition(new THREE.Vector3());
+  assert.ok(handAfter.distanceTo(handBefore) > 0.08, 'handR IK must follow weapon.p offsets');
+
+  // Verify additive fire clip does not double rest positions on chest/hips.
+  const rig = buildRig();
+  const anim = new RigAnim.Animator(rig);
+  anim.play(RigAnim.Clips.aim());
+  anim.update(0.05);
+  const hipsYBase = rig.byName.hips.position.y;
+  anim.playAdditive(RigAnim.Clips.fire(), 1);
+  anim.update(0.03);
+  assert.ok(Math.abs(rig.byName.hips.position.y - hipsYBase) < 0.15,
+    'additive clip must not double hips rest height: got ' + rig.byName.hips.position.y);
+});
+
+test('new FPS weapon swaps, trabuco reload, active reload feedback, saber 3-hit combo and archetype clips run cleanly', () => {
+  const vm = Rig.buildViewmodel({});
+  const vmAnim = new RigAnim.Animator(vm);
+  const vmClips = [
+    RigAnim.Clips.vmHolster(),
+    RigAnim.Clips.vmEquip('mosquete'),
+    RigAnim.Clips.vmEquip('sable'),
+    RigAnim.Clips.vmEquip('trabuco'),
+    RigAnim.Clips.vmTrabucoReload(),
+    RigAnim.Clips.vmTrabucoSprint(),
+    RigAnim.Clips.vmSabreSprint(),
+    RigAnim.Clips.vmSabreSlash(0),
+    RigAnim.Clips.vmSabreSlash(1),
+    RigAnim.Clips.vmSabreSlash(2),
+  ];
+  for (const c of vmClips) {
+    vmAnim.play(c, { restart: true });
+    vmAnim.update(0.08);
+    assert.ok(Number.isFinite(vm.byName.weapon.position.x), c.name + ' position valid');
+    assert.ok(vm.byName.weapon.quaternion.length() > 0.99, c.name + ' quat valid');
+  }
+  for (const add of [
+    RigAnim.Clips.vmTrabucoFire(),
+    RigAnim.Clips.vmReloadPerfect(),
+    RigAnim.Clips.vmReloadJam(),
+    RigAnim.Clips.vmSabreBlockHit(),
+  ]) {
+    vmAnim.playAdditive(add, 1);
+    vmAnim.update(0.06);
+    assert.ok(vm.byName.weapon.quaternion.length() > 0.99, add.name + ' additive valid');
+  }
+
+  const rig = buildRig();
+  const anim = new RigAnim.Animator(rig);
+  for (const c3 of [
+    RigAnim.Clips.officerIdle(),
+    RigAnim.Clips.officerMelee(),
+    RigAnim.Clips.rocketeerFire(),
+  ]) {
+    anim.play(c3, { restart: true });
+    anim.update(0.15);
+    assert.ok(rig.byName.chest.quaternion.length() > 0.99, c3.name + ' 3rd-person valid');
+  }
+  anim.playAdditive(RigAnim.Clips.hit(-1, true), 1);
+  anim.update(0.05);
+  assert.ok(rig.byName.head.quaternion.length() > 0.99);
+});

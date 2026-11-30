@@ -159,6 +159,83 @@ var Models = (function () {
     }
   }
 
+  var _mQ1 = new THREE.Quaternion();
+  var _mQ2 = new THREE.Quaternion();
+  var _mQ3 = new THREE.Quaternion();
+  var _mQ4 = new THREE.Quaternion();
+  var _mE1 = new THREE.Euler();
+
+  var GLB_BONE_NAMES = [
+    'Hips', 'Spine', 'Spine1', 'Spine2', 'Neck', 'Head',
+    'LeftShoulder', 'LeftArm', 'LeftForeArm', 'LeftHand',
+    'RightShoulder', 'RightArm', 'RightForeArm', 'RightHand',
+    'LeftUpLeg', 'LeftLeg', 'RightUpLeg', 'RightLeg',
+  ];
+
+  function clampNum(v, lo, hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+  }
+
+  function stepDampedSpring(spring, target, k, d, dt) {
+    var remain = clampNum(dt || 0, 0, 0.1);
+    var maxStep = 1 / 120;
+    while (remain > 0) {
+      var h = remain > maxStep ? maxStep : remain;
+      var acc = (target - spring.pos) * k - spring.vel * d;
+      spring.vel += acc * h;
+      spring.pos += spring.vel * h;
+      remain -= h;
+    }
+    if (!isFinite(spring.pos) || !isFinite(spring.vel)) {
+      spring.pos = target;
+      spring.vel = 0;
+    }
+    return spring.pos;
+  }
+
+  function indexGlbBones(root) {
+    var bones = {};
+    var rest = {};
+    if (!root || typeof root.traverse !== 'function') return { bones: bones, rest: rest };
+    var want = {};
+    for (var i = 0; i < GLB_BONE_NAMES.length; i++) want[GLB_BONE_NAMES[i]] = true;
+    root.traverse(function (node) {
+      if (node && node.name && want[node.name] && !bones[node.name]) {
+        bones[node.name] = node;
+        rest[node.name] = {
+          p: node.position.clone(),
+          q: node.quaternion.clone(),
+        };
+      }
+    });
+    return { bones: bones, rest: rest };
+  }
+
+  // Accumulates the model-space quaternion of a node relative to `root`
+  // (excluding `root` itself, which carries the +Z -> -Z flip).
+  function getNodeModelQuat(root, node, out) {
+    out.identity();
+    var cur = node;
+    while (cur && cur !== root) {
+      out.premultiply(cur.quaternion);
+      cur = cur.parent;
+    }
+    return out;
+  }
+
+  // Applies an incremental rotation defined in model-aligned coordinates
+  // (+Z forward, +Y up, -X right, +X left) to any Mixamo/GLB bone regardless
+  // of its bind-pose local roll.
+  function rotateBoneModelSpace(root, bone, rx, ry, rz) {
+    if (!bone) return;
+    if (Math.abs(rx) + Math.abs(ry) + Math.abs(rz) < 1e-5) return;
+    getNodeModelQuat(root, bone.parent, _mQ1);
+    _mE1.set(rx, ry, rz, 'XYZ');
+    _mQ2.setFromEuler(_mE1);
+    _mQ3.copy(_mQ1).invert().multiply(_mQ2).multiply(_mQ1);
+    bone.quaternion.premultiply(_mQ3);
+  }
+
   function setSoldierAction(anim, name, fade) {
     if (!anim || anim.current === name || !anim.actions[name]) return;
     var next = anim.actions[name];
@@ -171,8 +248,50 @@ var Models = (function () {
     anim.current = name;
   }
 
+  function createHybridOverlayState(root, clips) {
+    var indexed = indexGlbBones(root);
+    var tracked = {};
+    if (Array.isArray(clips)) {
+      for (var i = 0; i < clips.length; i++) {
+        var tracks = clips[i] && clips[i].tracks ? clips[i].tracks : [];
+        for (var j = 0; j < tracks.length; j++) {
+          var tname = tracks[j] && tracks[j].name ? tracks[j].name : '';
+          var dot = tname.indexOf('.');
+          if (dot > 0) tracked[tname.slice(0, dot)] = true;
+        }
+      }
+    }
+    return {
+      root: root,
+      bones: indexed.bones,
+      rest: indexed.rest,
+      tracked: tracked,
+      weights: { aim: 0, kneel: 0, climb: 0, reload: 0, melee: 0, stagger: 0 },
+      fireKick: 0,
+      meleePulse: 0,
+      hitPulse: 0,
+      hitSide: 1,
+      hitCritical: false,
+      hitParry: false,
+      reloadPhase: 0,
+      climbPhase: Math.random() * Math.PI * 2,
+      cadenceJitter: 0.94 + Math.random() * 0.12,
+      weaponKind: 'musket',
+    };
+  }
+
   function setupSoldierAnimWithClips(model, clips) {
-    if (!clips || !clips.length || typeof THREE.AnimationMixer !== 'function') return;
+    var hybrid = createHybridOverlayState(model, clips);
+    if (!clips || !clips.length || typeof THREE.AnimationMixer !== 'function') {
+      model.userData.anim = {
+        mixer: null,
+        actions: {},
+        current: null,
+        walkSpeed: 1.67,
+        hybrid: hybrid,
+      };
+      return;
+    }
     var walkClip = findClipIn(clips, /jogging/i) || findClipIn(clips, /walking/i);
     var idleClip = findClipIn(clips, /offensiveidle/i) || findClipIn(clips, /idle/i);
     var deathClip = findClipIn(clips, /dying|death/i);
@@ -189,11 +308,16 @@ var Models = (function () {
       actions.idle.play();
       current = 'idle';
     }
+    // Desynchronize march/idle phase across soldiers so squads move organically.
+    var phaseSeed = Math.random() * 1.4;
+    if (phaseSeed > 0) mixer.update(phaseSeed);
+
     model.userData.anim = {
       mixer: mixer,
       actions: actions,
       current: current,
       walkSpeed: walkClip && walkClip._rootSpeed > 0.1 ? walkClip._rootSpeed : 1.67,
+      hybrid: hybrid,
     };
   }
 
@@ -201,29 +325,353 @@ var Models = (function () {
     setupSoldierAnimWithClips(model, britishClips);
   }
 
-  function updateSoldierAnimation(model, dt, speed, state) {
-    var anim = model && model.userData && model.userData.anim;
-    if (anim) {
-      anim.mixer.update(dt);
-      if (!anim.dying) {
-        var desired = speed > 0.35 ? 'walk' : 'idle';
-        if (!anim.actions[desired]) desired = anim.actions.walk ? 'walk' : (anim.actions.idle ? 'idle' : null);
-        if (desired) {
-          if (desired === 'walk' && anim.actions.walk) {
-            var natural = anim.walkSpeed || 1.67;
-            var scale = speed > 0.1 ? speed / natural : 1;
-            anim.actions.walk.setEffectiveTimeScale(Math.max(0.65, Math.min(1.8, scale)));
+  function getHybridState(model) {
+    if (!model || !model.userData) return null;
+    var anim = model.userData.anim;
+    if (anim && anim.hybrid) return anim.hybrid;
+    return null;
+  }
+
+  // Attaches a weapon directly to the GLB RightHand bone (with inverse root
+  // scale so the weapon renders at true 1:1 meters), falling back gracefully
+  // if the model has no humanoid skeleton.
+  function attachWeaponToSoldier(visual, weaponMesh, kind) {
+    if (!visual || !weaponMesh) return null;
+    var h = getHybridState(visual);
+    var hand = h && h.bones ? h.bones.RightHand : null;
+    if (!hand && typeof visual.traverse === 'function') {
+      visual.traverse(function (n) { if (!hand && n.name === 'RightHand') hand = n; });
+    }
+    if (hand) {
+      var root = h && h.root ? h.root : visual;
+      var rootScale = (root && root.scale && root.scale.x > 1e-4) ? root.scale.x : 1;
+      var mount = new THREE.Group();
+      mount.name = 'weapon-mount';
+      // True historical ~1.45 m Brown Bess / saber proportion in world space.
+      var weaponScale = 1.18 / rootScale;
+      mount.scale.setScalar(weaponScale);
+      mount.position.set(0, 0.05 / rootScale, 0.01 / rootScale);
+      weaponMesh.position.set(0, 0.01, -0.04);
+      weaponMesh.rotation.set(0, 0, 0);
+      weaponMesh.scale.setScalar(1);
+      mount.add(weaponMesh);
+      hand.add(mount);
+      visual.userData.weaponMount = mount;
+      visual.userData.attachedWeapon = weaponMesh;
+      if (h) h.weaponKind = kind || (weaponMesh.userData && weaponMesh.userData.type === 'officer-saber' ? 'saber' : 'musket');
+      return mount;
+    }
+    visual.add(weaponMesh);
+    weaponMesh.position.set(0.24, 1.08, -0.05);
+    weaponMesh.rotation.set(0.72, 0, 0);
+    weaponMesh.scale.setScalar(1);
+    visual.userData.attachedWeapon = weaponMesh;
+    return weaponMesh;
+  }
+
+  // Attaches a Qing rattan shield directly to the GLB LeftForeArm bone.
+  function attachShieldToSoldier(visual, shieldMesh) {
+    if (!visual || !shieldMesh) return null;
+    var h = getHybridState(visual);
+    var foreL = h && h.bones ? h.bones.LeftForeArm : null;
+    if (!foreL && typeof visual.traverse === 'function') {
+      visual.traverse(function (n) { if (!foreL && n.name === 'LeftForeArm') foreL = n; });
+    }
+    if (foreL) {
+      var root = h && h.root ? h.root : visual;
+      var rootScale = (root && root.scale && root.scale.x > 1e-4) ? root.scale.x : 1;
+      var mount = new THREE.Group();
+      mount.name = 'shield-mount';
+      mount.scale.setScalar(1 / rootScale);
+      mount.position.set(0.06 / rootScale, 0.11 / rootScale, 0.04 / rootScale);
+      mount.rotation.set(0.2, Math.PI * 0.48, 0.1);
+      shieldMesh.position.set(0, 0, 0);
+      shieldMesh.rotation.set(0, 0, 0);
+      mount.add(shieldMesh);
+      foreL.add(mount);
+      visual.userData.shieldMount = mount;
+      return mount;
+    }
+    shieldMesh.position.set(0.3, 1.0, -0.2);
+    shieldMesh.rotation.y = 0.3;
+    visual.add(shieldMesh);
+    return shieldMesh;
+  }
+
+  function triggerSoldierFire(visual) {
+    var h = getHybridState(visual);
+    if (!h) return false;
+    h.fireKick = 1.0;
+    return true;
+  }
+
+  function triggerSoldierMelee(visual) {
+    var h = getHybridState(visual);
+    if (!h) return false;
+    h.meleePulse = 1.0;
+    return true;
+  }
+
+  function triggerSoldierHit(visual, opts) {
+    var h = getHybridState(visual);
+    if (!h) return false;
+    opts = opts || {};
+    h.hitPulse = opts.parry ? 1.35 : (opts.critical ? 1.25 : 1.0);
+    h.hitSide = opts.side === -1 ? -1 : 1;
+    h.hitCritical = !!opts.critical;
+    h.hitParry = !!opts.parry;
+    return true;
+  }
+
+  function applyHybridPoseOverlay(anim, dt, speed, state, opts) {
+    var h = anim && anim.hybrid;
+    if (!h || !h.bones) return;
+    opts = opts || {};
+    var b = h.bones;
+    var root = h.root;
+    var w = h.weights;
+    var lerpFast = Math.min(1, dt * 11);
+    var lerpMed = Math.min(1, dt * 7);
+    var dying = !!anim.dying;
+
+    // Restore bones that have no active track (or when dt === 0 / no mixer)
+    // so overlays never accumulate drift across frames.
+    if (!dying) {
+      for (var name in b) {
+        if (!anim.mixer || dt <= 0 || !h.tracked[name]) {
+          var r = h.rest[name];
+          if (r) {
+            b[name].position.copy(r.p);
+            b[name].quaternion.copy(r.q);
           }
-          setSoldierAction(anim, desired, 0.18);
         }
       }
     }
-    var w = model && model.userData && model.userData.attachedWeapon;
+
+    var isShoot = !dying && (state === 'shoot' || state === 'aim');
+    var isReload = !dying && (state === 'reload' || !!opts.reloading);
+    var isClimb = !dying && state === 'climb';
+    var isMelee = !dying && state === 'melee';
+    var isKneel = !dying && isShoot && !!opts.kneel;
+    var arch = opts.archetype || 'rifleman';
+    var isOfficer = arch === 'officer' || h.weaponKind === 'saber';
+    var isMarine = arch === 'marine';
+    var isRocketeer = arch === 'rocketeer';
+
+    w.aim += ((isShoot && !isReload ? 1 : 0) - w.aim) * lerpFast;
+    w.kneel += ((isKneel ? 1 : 0) - w.kneel) * lerpMed;
+    w.climb += ((isClimb ? 1 : 0) - w.climb) * lerpFast;
+    w.reload += ((isReload ? 1 : 0) - w.reload) * lerpMed;
+    w.melee += ((isMelee ? 1 : 0) - w.melee) * lerpFast;
+
+    if (h.fireKick > 0) h.fireKick = Math.max(0, h.fireKick - dt * 3.1);
+    if (h.meleePulse > 0) h.meleePulse = Math.max(0, h.meleePulse - dt * 1.9);
+    if (h.hitPulse > 0) h.hitPulse = Math.max(0, h.hitPulse - dt * (h.hitParry ? 0.95 : 2.8));
+
+    if (dying) return;
+
+    var aimPitch = clampNum(opts.aimPitch || 0, -0.45, 0.55);
+
+    // 1. Archetype baseline posture (upright officer, aggressive charging marine)
+    if (isMarine && speed > 0.35 && w.climb < 0.2) {
+      rotateBoneModelSpace(root, b.Spine1, 0.12, 0, 0);
+      rotateBoneModelSpace(root, b.Head, -0.10, 0, 0);
+    } else if (isOfficer && w.melee < 0.2) {
+      rotateBoneModelSpace(root, b.Spine2, -0.05, -0.14, 0);
+      rotateBoneModelSpace(root, b.RightArm, -0.34, -0.12, -0.16);
+      rotateBoneModelSpace(root, b.RightForeArm, -0.18, 0, 0);
+    }
+
+    // 2. Kneeling rank posture (riflemen taking knee behind firing line)
+    if (w.kneel > 0.01) {
+      var kn = w.kneel;
+      if (b.Hips) b.Hips.position.y -= 0.38 * kn;
+      rotateBoneModelSpace(root, b.RightUpLeg, -1.15 * kn, 0, -0.10 * kn);
+      rotateBoneModelSpace(root, b.RightLeg, 1.55 * kn, 0, 0);
+      rotateBoneModelSpace(root, b.LeftUpLeg, -0.85 * kn, 0, 0.14 * kn);
+      rotateBoneModelSpace(root, b.LeftLeg, 1.25 * kn, 0, 0);
+      rotateBoneModelSpace(root, b.Spine, 0.16 * kn, 0, 0);
+    }
+
+    // 3. Shouldered firing stance (calibrated on top of HumanSpOffensiveIdle
+    // whose hands already sit near chest height) or rocketeer launch stance.
+    if (w.aim > 0.01) {
+      var a = w.aim;
+      if (isRocketeer) {
+        rotateBoneModelSpace(root, b.Spine2, -0.14 * a, 0.22 * a, 0);
+        rotateBoneModelSpace(root, b.Head, 0.08 * a, -0.16 * a, 0);
+        rotateBoneModelSpace(root, b.RightArm, -0.68 * a, 0.18 * a, -0.14 * a);
+        rotateBoneModelSpace(root, b.RightForeArm, -0.26 * a, 0, 0);
+      } else if (isOfficer) {
+        rotateBoneModelSpace(root, b.Spine2, 0.04 * a, -0.22 * a, 0);
+        rotateBoneModelSpace(root, b.RightArm, -0.45 * a, -0.14 * a, 0);
+        rotateBoneModelSpace(root, b.RightForeArm, -0.16 * a, 0, 0);
+      } else {
+        rotateBoneModelSpace(root, b.Spine1, (0.04 - aimPitch * 0.22) * a, 0.20 * a, 0);
+        rotateBoneModelSpace(root, b.Spine2, (0.04 - aimPitch * 0.38) * a, 0.22 * a, 0);
+        rotateBoneModelSpace(root, b.Head, (-0.05 - aimPitch * 0.22) * a, -0.34 * a, 0.05 * a);
+        rotateBoneModelSpace(root, b.RightArm, (-0.36 - aimPitch * 0.40) * a, -0.16 * a, 0.10 * a);
+        rotateBoneModelSpace(root, b.RightForeArm, -0.22 * a, 0.20 * a, 0);
+        rotateBoneModelSpace(root, b.LeftArm, (-0.34 - aimPitch * 0.35) * a, 0.26 * a, -0.12 * a);
+        rotateBoneModelSpace(root, b.LeftForeArm, -0.18 * a, -0.16 * a, 0);
+      }
+    }
+
+    // 4. Reload cycle (cartridge -> muzzle -> double ramrod plunge)
+    if (w.reload > 0.01) {
+      h.reloadPhase = (h.reloadPhase + dt * 0.58) % 1;
+      var rl = w.reload;
+      var ph = h.reloadPhase;
+      var plunge = ph > 0.45 ? Math.max(0, Math.sin(((ph - 0.45) / 0.55) * Math.PI * 2)) : 0;
+      rotateBoneModelSpace(root, b.Spine2, 0.10 * rl, 0.16 * rl, 0);
+      rotateBoneModelSpace(root, b.Head, 0.22 * rl, -0.06 * rl, 0);
+      rotateBoneModelSpace(root, b.LeftArm, -0.82 * rl, 0.24 * rl, 0);
+      rotateBoneModelSpace(root, b.LeftForeArm, -0.45 * rl, 0, 0);
+      var rLift = ph < 0.35 ? -0.35 : (-1.28 + plunge * 0.42);
+      rotateBoneModelSpace(root, b.RightArm, rLift * rl, -0.18 * rl, 0);
+      rotateBoneModelSpace(root, b.RightForeArm, (-0.52 - plunge * 0.35) * rl, 0.18 * rl, 0);
+    } else {
+      h.reloadPhase = 0;
+    }
+
+    // 5. Bayonet thrust / Officer saber slash
+    if (w.melee > 0.01 || h.meleePulse > 0.01) {
+      var mBase = w.melee;
+      var u = 1 - h.meleePulse; // 0 -> 1 over strike duration
+      var wind = h.meleePulse > 0 ? Math.sin(Math.min(1, u / 0.32) * Math.PI) * (u < 0.32 ? 1 : 0) : 0;
+      var lunge = h.meleePulse > 0 ? Math.sin(clampNum((u - 0.22) / 0.48, 0, 1) * Math.PI) : 0;
+      if (isOfficer) {
+        rotateBoneModelSpace(root, b.Spine2, (0.08 * mBase - 0.16 * wind + 0.24 * lunge), (-0.35 * wind + 0.52 * lunge), 0);
+        rotateBoneModelSpace(root, b.RightArm, (-0.95 * mBase - 0.85 * wind + 0.55 * lunge), (-0.38 * wind + 0.72 * lunge), -0.25 * lunge);
+        rotateBoneModelSpace(root, b.RightForeArm, (-0.42 * mBase - 0.35 * wind + 0.28 * lunge), 0, 0);
+      } else {
+        rotateBoneModelSpace(root, b.Spine2, (0.14 * mBase - 0.12 * wind + 0.26 * lunge), (0.18 * mBase + 0.22 * wind - 0.28 * lunge), 0);
+        rotateBoneModelSpace(root, b.RightArm, (-0.85 * mBase + 0.30 * wind - 0.45 * lunge), -0.14 * mBase, 0);
+        rotateBoneModelSpace(root, b.RightForeArm, (-0.45 * mBase - 0.35 * wind + 0.45 * lunge), 0, 0);
+        rotateBoneModelSpace(root, b.LeftArm, (-0.92 * mBase - 0.32 * lunge), 0.34 * mBase, 0);
+      }
+    }
+
+    // 6. Ladder climbing (alternating high reaches & knee lifts)
+    if (w.climb > 0.01) {
+      h.climbPhase += dt * 7.2;
+      var cl = w.climb;
+      var s = Math.sin(h.climbPhase);
+      rotateBoneModelSpace(root, b.Spine1, 0.22 * cl, s * 0.12 * cl, 0);
+      rotateBoneModelSpace(root, b.Head, -0.34 * cl, 0, 0);
+      rotateBoneModelSpace(root, b.RightArm, (-1.65 - 0.45 * s) * cl, 0, -0.16 * cl);
+      rotateBoneModelSpace(root, b.RightForeArm, (-0.55 + 0.25 * s) * cl, 0, 0);
+      rotateBoneModelSpace(root, b.LeftArm, (-1.65 + 0.45 * s) * cl, 0, 0.16 * cl);
+      rotateBoneModelSpace(root, b.LeftForeArm, (-0.55 - 0.25 * s) * cl, 0, 0);
+      rotateBoneModelSpace(root, b.RightUpLeg, (-0.75 + 0.48 * s) * cl, 0, 0);
+      rotateBoneModelSpace(root, b.RightLeg, (0.95 - 0.42 * s) * cl, 0, 0);
+      rotateBoneModelSpace(root, b.LeftUpLeg, (-0.75 - 0.48 * s) * cl, 0, 0);
+      rotateBoneModelSpace(root, b.LeftLeg, (0.95 + 0.42 * s) * cl, 0, 0);
+    }
+
+    // 7. Additive fire recoil impulse
+    if (h.fireKick > 0.01) {
+      var fk = h.fireKick * h.fireKick;
+      rotateBoneModelSpace(root, b.Spine2, -0.20 * fk, 0.10 * fk, 0);
+      rotateBoneModelSpace(root, b.Head, -0.14 * fk, 0, 0);
+      rotateBoneModelSpace(root, b.RightArm, -0.26 * fk, 0, 0);
+    }
+
+    // 8. Directional hit flinch & wide-open parry stagger
+    if (h.hitPulse > 0.01) {
+      var hp = Math.min(1, h.hitPulse);
+      var side = h.hitSide || 1;
+      if (h.hitParry) {
+        rotateBoneModelSpace(root, b.Spine1, -0.28 * hp, -0.24 * hp, -0.10 * hp);
+        rotateBoneModelSpace(root, b.Spine2, -0.24 * hp, -0.26 * hp, 0);
+        rotateBoneModelSpace(root, b.Head, -0.32 * hp, 0.20 * hp, 0);
+        rotateBoneModelSpace(root, b.RightArm, -0.95 * hp, -0.75 * hp, -0.55 * hp);
+        rotateBoneModelSpace(root, b.LeftArm, -0.45 * hp, 0.45 * hp, 0.35 * hp);
+      } else {
+        var mult = h.hitCritical ? 1.6 : 1.0;
+        rotateBoneModelSpace(root, b.Spine2, -0.22 * mult * hp, side * 0.20 * hp, side * 0.08 * hp);
+        rotateBoneModelSpace(root, b.Head, -0.42 * mult * hp, -side * 0.24 * hp, side * 0.14 * hp);
+        rotateBoneModelSpace(root, b.RightArm, 0.16 * hp, -side * 0.18 * hp, 0);
+      }
+    }
+
+    // 9. Align the weapon mount anchored inside RightHand so the barrel/blade
+    // always aims downrange when shooting and sweeps cleanly in melee while
+    // physically riding the RightHand bone position at all times.
+    var mount = root && root.userData ? root.userData.weaponMount : null;
+    if (mount && b.RightHand) {
+      var tx = 0.64;
+      var ty = Math.PI + 0.36;
+      var tz = -0.10;
+      if (isOfficer) {
+        tx = 0.78;
+        ty = Math.PI - 0.16;
+        tz = -0.15;
+      }
+      if (w.aim > 0.01) {
+        var aimX = isOfficer ? 0.42 : aimPitch;
+        var aimY = Math.PI;
+        tx += (aimX - tx) * w.aim;
+        ty += (aimY - ty) * w.aim;
+        tz *= (1 - w.aim);
+      }
+      if (w.reload > 0.01) {
+        tx += (0.98 - tx) * w.reload;
+        ty += (Math.PI + 0.32 - ty) * w.reload;
+        tz += (0.14 - tz) * w.reload;
+      }
+      if (w.melee > 0.01 || h.meleePulse > 0.01) {
+        var mW = Math.max(w.melee, Math.min(1, h.meleePulse));
+        var slashU = h.meleePulse > 0 ? Math.sin(clampNum((1 - h.meleePulse - 0.22) / 0.48, 0, 1) * Math.PI) : 0;
+        var mX = isOfficer ? (0.45 - 1.15 * slashU) : (0.08 - 0.08 * slashU);
+        var mY = isOfficer ? (Math.PI - 0.55 + 1.25 * slashU) : Math.PI;
+        tx += (mX - tx) * mW;
+        ty += (mY - ty) * mW;
+        tz += ((isOfficer ? 0.55 * slashU : 0) - tz) * mW;
+      }
+      if (w.climb > 0.01) {
+        tx += (1.28 - tx) * w.climb;
+        ty += (Math.PI + 0.45 - ty) * w.climb;
+        tz += (0.35 - tz) * w.climb;
+      }
+      tx += 0.38 * h.fireKick * h.fireKick;
+
+      getNodeModelQuat(root, b.RightHand, _mQ1);
+      _mE1.set(tx, ty, tz, 'YXZ');
+      _mQ2.setFromEuler(_mE1);
+      _mQ4.copy(_mQ1).invert().multiply(_mQ2);
+      mount.quaternion.slerp(_mQ4, Math.min(1, Math.max(0.25, dt * 16)));
+    }
+  }
+
+  function updateSoldierAnimation(model, dt, speed, state, opts) {
+    var anim = model && model.userData && model.userData.anim;
+    if (anim) {
+      if (anim.mixer) {
+        anim.mixer.update(dt);
+        if (!anim.dying) {
+          var desired = (speed > 0.35 && state !== 'shoot' && state !== 'reload') ? 'walk' : 'idle';
+          if (!anim.actions[desired]) desired = anim.actions.walk ? 'walk' : (anim.actions.idle ? 'idle' : null);
+          if (desired) {
+            if (desired === 'walk' && anim.actions.walk) {
+              var natural = anim.walkSpeed || 1.67;
+              var jitter = anim.hybrid ? anim.hybrid.cadenceJitter : 1;
+              var scale = (speed > 0.1 ? speed / natural : 1) * jitter;
+              anim.actions.walk.setEffectiveTimeScale(clampNum(scale, 0.65, 1.85));
+            }
+            setSoldierAction(anim, desired, 0.18);
+          }
+        }
+      }
+      applyHybridPoseOverlay(anim, dt || 0, speed || 0, state || 'idle', opts);
+    }
+    // Legacy fallback only when no GLB RightHand weapon mount is present.
+    var w = model && model.userData && !model.userData.weaponMount ? model.userData.attachedWeapon : null;
     if (w && (!anim || !anim.dying)) {
       var targetX = state === 'shoot' ? 0 : (state === 'melee' ? 0.25 : 0.72);
       var targetZ = state === 'melee' ? -0.24 : 0.03;
-      w.rotation.x += (targetX - w.rotation.x) * Math.min(1, dt * 10);
-      w.position.z += (targetZ - w.position.z) * Math.min(1, dt * 10);
+      w.rotation.x += (targetX - w.rotation.x) * Math.min(1, (dt || 0) * 10);
+      w.position.z += (targetZ - w.position.z) * Math.min(1, (dt || 0) * 10);
     }
   }
 
@@ -233,7 +681,7 @@ var Models = (function () {
     anim.dying = true;
     var death = anim.actions && anim.actions.death;
     if (!death) {
-      anim.mixer.stopAllAction();
+      if (anim.mixer) anim.mixer.stopAllAction();
       return false;
     }
     if (typeof THREE.LoopOnce !== 'undefined') death.setLoop(THREE.LoopOnce, 1);
@@ -250,7 +698,7 @@ var Models = (function () {
 
   function stopSoldierAnimation(model) {
     var anim = model && model.userData && model.userData.anim;
-    if (anim) anim.mixer.stopAllAction();
+    if (anim && anim.mixer) anim.mixer.stopAllAction();
   }
 
   function loadRiggedCharacter(url, height, onLoaded, label) {
@@ -696,14 +1144,51 @@ var Models = (function () {
     return mergedModel(parts, { type: 'village', roughness: 0.95 });
   }
 
-  // Wall gun (jingal) on a wooden pintle: the fort's secondary armament.
+  // Wall gun (jingal) on a wooden pintle: root stays a merged THREE.Mesh
+  // (pintle stand) with a child articulated barrelPivot for spring recoil & pitch.
   function makeJingal() {
-    var parts = [];
-    parts.push(pBox(0.16, 0.46, 0.16, NAVY.wood, 0, 0.23, 0.18));
-    parts.push(pBox(0.46, 0.08, 0.34, NAVY.wood, 0, 0.48, 0.16));
-    parts.push(pCyl(0.04, 0.055, 1.7, NAVY.iron, 0, 0.6, -0.68, Math.PI / 2, 0, 0, 8));
-    parts.push(pBox(0.12, 0.12, 0.42, NAVY.wood, 0, 0.6, 0.06));
-    return mergedModel(parts, { type: 'jingal', roughness: 0.8, metalness: 0.3 });
+    var standParts = [];
+    standParts.push(pBox(0.16, 0.46, 0.16, NAVY.wood, 0, 0.23, 0.18));
+    standParts.push(pBox(0.46, 0.08, 0.34, NAVY.wood, 0, 0.48, 0.16));
+    var stand = mergedModel(standParts, { type: 'jingal', roughness: 0.8, metalness: 0.3 });
+
+    var barrelParts = [];
+    barrelParts.push(pCyl(0.04, 0.055, 1.7, NAVY.iron, 0, 0.06, -0.78, Math.PI / 2, 0, 0, 8));
+    barrelParts.push(pBox(0.12, 0.12, 0.42, NAVY.wood, 0, 0.06, -0.04));
+    var barrelMesh = mergedModel(barrelParts, { type: 'jingal-barrel', roughness: 0.72, metalness: 0.42 });
+
+    var barrelPivot = new THREE.Group();
+    barrelPivot.position.set(0, 0.54, 0.10);
+    barrelPivot.add(barrelMesh);
+    stand.add(barrelPivot);
+
+    var recoilSpring = { pos: 0, vel: 0 };
+    var pitchKickSpring = { pos: 0, vel: 0 };
+    stand.userData.barrelPivot = barrelPivot;
+    stand.userData.recoilOffset = 0;
+    stand.userData.aimPitch = 0;
+    stand.userData.triggerRecoil = function () {
+      recoilSpring.pos = 0.24;
+      recoilSpring.vel = 0.45;
+      pitchKickSpring.pos = 0.14;
+      pitchKickSpring.vel = 0.6;
+      this.recoilOffset = recoilSpring.pos;
+      barrelPivot.position.z = 0.10 + this.recoilOffset;
+      barrelPivot.rotation.x = this.aimPitch + pitchKickSpring.pos;
+    };
+    stand.userData.setPitch = function (rad, dt) {
+      var target = clampNum(rad || 0, -0.35, 0.35);
+      var k = Math.min(1, (dt || 0.016) * 8);
+      this.aimPitch += (target - this.aimPitch) * k;
+    };
+    stand.userData.updateRecoil = function (dt) {
+      var step = dt || 0.016;
+      this.recoilOffset = stepDampedSpring(recoilSpring, 0, 48, 11, step);
+      var kickPitch = stepDampedSpring(pitchKickSpring, 0, 56, 10, step);
+      barrelPivot.position.z = 0.10 + Math.max(-0.04, this.recoilOffset);
+      barrelPivot.rotation.x = this.aimPitch + kickPitch;
+    };
+    return stand;
   }
 
   // Rattan shield of the Qing braves: a lacquered disc with an iron boss.
@@ -1091,6 +1576,7 @@ var Models = (function () {
     recoilPivot.add(barrelGroup);
 
     // Wheels
+    var wheels = [];
     function wheel(x, z) {
       var w = new THREE.Mesh(
         new THREE.CylinderGeometry(0.36, 0.36, 0.12, 12),
@@ -1099,6 +1585,7 @@ var Models = (function () {
       w.position.set(x, 0.36, z);
       w.rotation.z = Math.PI / 2;
       w.castShadow = true;
+      wheels.push(w);
       return w;
     }
     recoilPivot.add(wheel(-0.45, 0.4));
@@ -1106,17 +1593,33 @@ var Models = (function () {
     recoilPivot.add(wheel(-0.45, -0.4));
     recoilPivot.add(wheel(0.45, -0.4));
 
+    var cannonRecoilSpring = { pos: 0, vel: 0 };
+    var cannonPitchSpring = { pos: 0, vel: 0 };
     g.userData = {
       type: 'cannon',
       recoilOffset: 0,
       recoilPivot: recoilPivot,
+      wheels: wheels,
       triggerRecoil: function () {
-        this.recoilOffset = 0.55;
+        cannonRecoilSpring.pos = 0.56;
+        cannonRecoilSpring.vel = -0.35;
+        cannonPitchSpring.pos = 0.11;
+        cannonPitchSpring.vel = 0.45;
+        this.recoilOffset = cannonRecoilSpring.pos;
+        this.recoilPivot.position.z = this.recoilOffset;
+        this.recoilPivot.rotation.x = cannonPitchSpring.pos;
       },
       updateRecoil: function (dt) {
-        if (this.recoilOffset > 0) {
-          this.recoilOffset = Math.max(0, this.recoilOffset - (dt || 0.016) * 1.5);
+        var step = dt || 0.016;
+        if (Math.abs(cannonRecoilSpring.pos) > 1e-4 || Math.abs(cannonRecoilSpring.vel) > 1e-4 ||
+            Math.abs(cannonPitchSpring.pos) > 1e-4 || Math.abs(cannonPitchSpring.vel) > 1e-4) {
+          this.recoilOffset = Math.max(0, stepDampedSpring(cannonRecoilSpring, 0, 26, 8.8, step));
+          var pitchKick = stepDampedSpring(cannonPitchSpring, 0, 46, 9.5, step);
           this.recoilPivot.position.z = this.recoilOffset;
+          this.recoilPivot.rotation.x = pitchKick;
+          for (var wi = 0; wi < wheels.length; wi++) {
+            wheels[wi].rotation.x = this.recoilOffset / 0.36;
+          }
         }
       },
     };
@@ -1363,6 +1866,12 @@ var Models = (function () {
     upgradeCannonVisual: upgradeCannonVisual,
     makeTorchBrazier: makeTorchBrazier,
     makeRocketeerPack: makeRocketeerPack,
+    setupSoldierAnimWithClips: setupSoldierAnimWithClips,
+    attachWeaponToSoldier: attachWeaponToSoldier,
+    attachShieldToSoldier: attachShieldToSoldier,
+    triggerSoldierFire: triggerSoldierFire,
+    triggerSoldierMelee: triggerSoldierMelee,
+    triggerSoldierHit: triggerSoldierHit,
     updateSoldierAnimation: updateSoldierAnimation,
     playSoldierDeath: playSoldierDeath,
     stopSoldierAnimation: stopSoldierAnimation,

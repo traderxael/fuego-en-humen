@@ -96,11 +96,49 @@ var createPlayer = (function () {
     var crouchBlend = 0;     // 0 = standing, 1 = crouched behind parapet
     var blocking = false;    // right mouse with saber: defensive guard / parry
     var blockStartedAt = -Infinity;
-    var slashSide = 1;
+    var sabreComboStep = 0;
+    var lastSabreSwingAt = -Infinity;
     var mouseSensitivity = MOUSE_SENSITIVITY;
     var baseFov = 75;
     var crosshairEl = typeof document !== 'undefined' ? document.getElementById('crosshair') : null;
     var lastFov = 0;
+
+    // Secondary FPS viewmodel springs (mouse sway, strafe roll, jump/land inertia, recoil, saber tassel)
+    var lookDeltaX = 0;
+    var lookDeltaY = 0;
+    var swayXSpring = { pos: 0, vel: 0 };
+    var swayYSpring = { pos: 0, vel: 0 };
+    var strafeRollSpring = { pos: 0, vel: 0 };
+    var airYSpring = { pos: 0, vel: 0 };
+    var landSpring = { pos: 0, vel: 0 };
+    var recoilZSpring = { pos: 0, vel: 0 };
+    var recoilPitchSpring = { pos: 0, vel: 0 };
+    var recoilRollSpring = { pos: 0, vel: 0 };
+    var tasselSpring = { pos: 0, vel: 0 };
+    var hammerFallTimer = 0;
+    var barrelWispTimer = 0;
+    var barrelWispAccum = 0;
+
+    // Agile weapon-swap state machine (~0.22 s holster -> mesh swap -> equip)
+    var switchPhase = 'none'; // 'none' | 'holster' | 'equip'
+    var switchTimer = 0;
+    var pendingWeaponKey = null;
+    var visualWeaponKey = 'mosquete';
+
+    function smoothstep(edge0, edge1, x) {
+      var u = Math.max(0, Math.min(1, (x - edge0) / Math.max(1e-6, edge1 - edge0)));
+      return u * u * (3 - 2 * u);
+    }
+
+    function tickSpring(s, target, k, d, dt) {
+      if (AnimRef && typeof AnimRef.stepSpring === 'function') {
+        return AnimRef.stepSpring(s, target, k, d, dt);
+      }
+      var h = Math.min(Math.max(dt || 0, 0), 0.05);
+      s.vel += ((target - s.pos) * k - s.vel * d) * h;
+      s.pos += s.vel * h;
+      return s.pos;
+    }
 
     // --- Weapon state ---
     var clips = {
@@ -237,11 +275,15 @@ var createPlayer = (function () {
       hilt.position.set(0, 0.01, 0.08);
       var pommel = new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 6), brassMat);
       pommel.position.set(0, 0.01, 0.17);
+      var tasselPivot = new THREE.Group();
+      tasselPivot.position.set(0, 0.0, 0.18);
       var tassel = new THREE.Mesh(new THREE.ConeGeometry(0.025, 0.12, 8), tasselMat);
-      tassel.position.set(0, -0.05, 0.19);
+      tassel.position.set(0, -0.055, 0.01);
       tassel.rotation.x = 0.25;
+      tasselPivot.add(tassel);
 
-      vmSabre.add(bladeLower, bladeUpper, bladeTip, guard, hilt, pommel, tassel);
+      vmSabre.add(bladeLower, bladeUpper, bladeTip, guard, hilt, pommel, tasselPivot);
+      vmSabre.userData = { type: 'sabre', tassel: tasselPivot };
       vmSabre.position.set(0, 0, 0.02);
       vmSabre.visible = false;
       vmRig.byName.weapon.add(vmSabre);
@@ -291,7 +333,7 @@ var createPlayer = (function () {
       if (vmTrabuco && vmTrabuco.parent) vmTrabuco.parent.remove(vmTrabuco);
       vmTrabuco = glbMesh;
       vmTrabuco.position.set(0, -0.02, 0.04);
-      vmTrabuco.visible = currentKey === 'trabuco' && !isHealing();
+      vmTrabuco.visible = visualWeaponKey === 'trabuco' && !isHealing();
       vmRig.byName.weapon.add(vmTrabuco);
       return true;
     }
@@ -301,45 +343,57 @@ var createPlayer = (function () {
     viewmodel.rotation.y = 0.08;
 
     // The viewmodel clip follows the weapon and the situation: idle, aiming,
-    // sprinting, reloading, healing, blocking or swinging.
+    // sprinting, reloading, healing, blocking, switching or swinging.
     function vmClip(name) {
       if (!AnimRef) return null;
       var C = AnimRef.Clips;
-      if (name === 'aim') return currentKey === 'trabuco' && C.vmTrabucoAim ? C.vmTrabucoAim() : C.vmAim();
-      if (name === 'sprint') return C.vmSprint();
-      if (name === 'reload') return C.vmReload();
+      var shownKey = visualWeaponKey || currentKey;
+      if (name === 'aim') return shownKey === 'trabuco' && C.vmTrabucoAim ? C.vmTrabucoAim() : C.vmAim();
+      if (name === 'sprint') {
+        if (shownKey === 'sable' && C.vmSabreSprint) return C.vmSabreSprint();
+        if (shownKey === 'trabuco' && C.vmTrabucoSprint) return C.vmTrabucoSprint();
+        return C.vmSprint();
+      }
+      if (name === 'reload') return shownKey === 'trabuco' && C.vmTrabucoReload ? C.vmTrabucoReload() : C.vmReload();
       if (name === 'heal') return C.vmHeal();
       if (name === 'melee') return C.vmMelee();
+      if (name === 'holster') return C.vmHolster ? C.vmHolster() : C.vmIdle();
+      if (name === 'equip') return C.vmEquip ? C.vmEquip(shownKey) : C.vmIdle();
       if (name === 'sabreIdle') return C.vmSabreIdle ? C.vmSabreIdle() : C.vmIdle();
       if (name === 'sabreBlock') return C.vmSabreBlock ? C.vmSabreBlock() : C.vmIdle();
       if (name === 'trabucoIdle') return C.vmTrabucoIdle ? C.vmTrabucoIdle() : C.vmIdle();
       return C.vmIdle();
     }
 
-    function setVmState(next) {
+    function setVmState(next, fadeOverride) {
       if (!vmAnim || next === vmState) return;
       vmState = next;
       if (next === 'melee') return; // melee plays directly in shoot()
-      if (next === 'reload' || next === 'heal') {
-        vmAnim.play(vmClip(next), { fade: 0.1, restart: true });
+      if (next === 'reload' || next === 'heal' || next === 'holster' || next === 'equip') {
+        var f = fadeOverride != null ? fadeOverride : (next === 'holster' || next === 'equip' ? 0.05 : 0.1);
+        vmAnim.play(vmClip(next), { fade: f, restart: true });
         return;
       }
-      vmAnim.play(vmClip(next), { fade: 0.15 });
+      vmAnim.play(vmClip(next), { fade: fadeOverride != null ? fadeOverride : 0.15 });
     }
 
     function syncViewmodel() {
       var healingNow = isHealing();
-      if (vmMusket) vmMusket.visible = (currentKey === 'mosquete') || healingNow;
-      if (vmSabre) vmSabre.visible = (currentKey === 'sable') && !healingNow;
-      if (vmTrabuco) vmTrabuco.visible = (currentKey === 'trabuco') && !healingNow;
+      var shownKey = visualWeaponKey || currentKey;
+      if (vmMusket) vmMusket.visible = (shownKey === 'mosquete') || healingNow;
+      if (vmSabre) vmSabre.visible = (shownKey === 'sable') && !healingNow;
+      if (vmTrabuco) vmTrabuco.visible = (shownKey === 'trabuco') && !healingNow;
       if (vmBandage) vmBandage.visible = healingNow;
       if (!vmAnim) return;
       if (healingNow) setVmState('heal');
-      else if (currentKey === 'sable') setVmState(blocking ? 'sabreBlock' : 'sabreIdle');
+      else if (switchPhase === 'holster') setVmState('holster', 0.05);
+      else if (switchPhase === 'equip') setVmState('equip', 0.04);
+      else if (meleeSwing > 0 && shownKey === 'sable') setVmState('melee');
+      else if (shownKey === 'sable') setVmState(blocking ? 'sabreBlock' : (sprinting ? 'sprint' : 'sabreIdle'));
       else if (isReloading()) setVmState('reload');
       else if (aiming) setVmState('aim');
       else if (sprinting) setVmState('sprint');
-      else setVmState(currentKey === 'trabuco' ? 'trabucoIdle' : 'idle');
+      else setVmState(shownKey === 'trabuco' ? 'trabucoIdle' : 'idle');
     }
 
     // --- Fort cannons (usable with E) & Medical stations (H / E) ---
@@ -445,6 +499,9 @@ var createPlayer = (function () {
         while (delta < -Math.PI) delta += Math.PI * 2;
         var step = Math.max(-3.6 * dt, Math.min(3.6 * dt, delta));
         best.rotation.y += step;
+        if (best.userData && typeof best.userData.setPitch === 'function') {
+          best.userData.setPitch(Math.asin(Math.max(-0.5, Math.min(0.5, forward.y))), dt);
+        }
       }
     }
 
@@ -591,6 +648,8 @@ var createPlayer = (function () {
       activeCannon.userData.cooldownUntil = now + CANNON_COOLDOWN;
       if (state.stats) state.stats.cannonsFired = (state.stats.cannonsFired || 0) + 1;
       recoil = 1.2;
+      recoilZSpring.vel += 1.6;
+      recoilPitchSpring.vel += 2.4;
       pitchKick += 0.035;
       return true;
     }
@@ -624,9 +683,12 @@ var createPlayer = (function () {
         effects.addShake(0.22);
       }
       sfxCall('jingal');
+      if (typeof activeJingal.userData.triggerRecoil === 'function') activeJingal.userData.triggerRecoil();
       activeJingal.userData.cooldownUntil = now + (JINGAL_CFG.cooldown || 3.0);
       if (state.stats) state.stats.jingalsFired = (state.stats.jingalsFired || 0) + 1;
       recoil = 1.05;
+      recoilZSpring.vel += 1.4;
+      recoilPitchSpring.vel += 2.2;
       pitchKick += 0.03;
       return true;
     }
@@ -665,10 +727,14 @@ var createPlayer = (function () {
     // --- Mouse look ---
     function onMouseMove(e) {
       if (typeof document === 'undefined' || document.pointerLockElement !== domElement) return;
-      yaw -= (e.movementX || 0) * mouseSensitivity;
-      pitch -= (e.movementY || 0) * mouseSensitivity;
+      var dx = (e.movementX || 0) * mouseSensitivity;
+      var dy = (e.movementY || 0) * mouseSensitivity;
+      yaw -= dx;
+      pitch -= dy;
       if (pitch > PITCH_LIMIT) pitch = PITCH_LIMIT;
       if (pitch < -PITCH_LIMIT) pitch = -PITCH_LIMIT;
+      lookDeltaX = Math.max(-0.18, Math.min(0.18, lookDeltaX + dx));
+      lookDeltaY = Math.max(-0.18, Math.min(0.18, lookDeltaY + dy));
     }
     if (typeof document !== 'undefined') document.addEventListener('mousemove', onMouseMove);
 
@@ -702,11 +768,14 @@ var createPlayer = (function () {
     // --- Firing ---
     var forwardVec = new THREE.Vector3();
     var rightVec = new THREE.Vector3();
+    var upVec = new THREE.Vector3();
     var muzzlePoint = new THREE.Vector3();
+    var panWorldPoint = new THREE.Vector3();
 
     function canShoot() {
       if (state.phase !== 'playing') return false;
       if (isHealing()) return false;
+      if (switchPhase === 'holster' || (switchPhase === 'equip' && switchTimer > 0.06)) return false;
       if (typeof document !== 'undefined' && document.pointerLockElement !== domElement) return false;
       return true;
     }
@@ -757,13 +826,24 @@ var createPlayer = (function () {
       lastShotAt[currentKey] = now;
 
       if (def.type === 'melee') {
-        meleeSwing = 0.36;
-        slashSide = -slashSide;
+        if (now - lastSabreSwingAt < 0.95) sabreComboStep = (sabreComboStep + 1) % 3;
+        else sabreComboStep = 0;
+        lastSabreSwingAt = now;
+        meleeSwing = sabreComboStep === 2 ? 0.44 : 0.38;
         blocking = false;
         state.blocking = false;
         if (vmAnim && AnimRef) {
-          var slashClip = AnimRef.Clips.vmSabreSlash ? AnimRef.Clips.vmSabreSlash(slashSide) : vmClip('melee');
-          vmAnim.play(slashClip, { fade: 0.05, restart: true });
+          var slashClip = AnimRef.Clips.vmSabreSlash ? AnimRef.Clips.vmSabreSlash(sabreComboStep) : vmClip('melee');
+          vmState = 'melee';
+          vmAnim.play(slashClip, { fade: 0.04, restart: true });
+        }
+        tasselSpring.vel += sabreComboStep === 1 ? -9.5 : 9.5;
+        if (effects && typeof effects.saberSlash === 'function') {
+          if (typeof camera.updateMatrixWorld === 'function') camera.updateMatrixWorld(true);
+          camera.getWorldDirection(forwardVec);
+          rightVec.set(1, 0, 0).applyQuaternion(camera.quaternion).normalize();
+          upVec.set(0, 1, 0).applyQuaternion(camera.quaternion).normalize();
+          effects.saberSlash(camera.position, forwardVec, rightVec, upVec, sabreComboStep);
         }
         hitMelee(def.damage, currentKey);
         sfxCall('swish');
@@ -779,6 +859,18 @@ var createPlayer = (function () {
           .addScaledVector(forwardVec, 0.55)
           .addScaledVector(rightVec, 0.13);
         muzzlePoint.y -= 0.1;
+        hammerFallTimer = 0.25;
+        barrelWispTimer = 0.72;
+        if (effects && typeof effects.flintSpark === 'function') {
+          if (currentKey === 'mosquete' && vmMusket && vmMusket.userData && vmMusket.userData.pan) {
+            vmMusket.userData.pan.getWorldPosition(panWorldPoint);
+            effects.flintSpark(panWorldPoint);
+          } else {
+            panWorldPoint.copy(camera.position).addScaledVector(forwardVec, 0.34).addScaledVector(rightVec, 0.11);
+            panWorldPoint.y -= 0.14;
+            effects.flintSpark(panWorldPoint);
+          }
+        }
         if (state.stats) state.stats.shots = (state.stats.shots || 0) + 1;
         if ((def.pellets || 1) > 1 && typeof physics.fireShotgun === 'function') {
           var pelletSpread = (def.spread || 0.072) * (aiming ? 0.72 : 1) * (crouchBlend > 0.45 ? 0.85 : 1);
@@ -794,8 +886,14 @@ var createPlayer = (function () {
             effects.muzzleFlash(muzzlePoint, forwardVec, { big: true });
             effects.addShake(aiming ? 0.16 : 0.24);
           }
-          if (vmAnim && AnimRef) vmAnim.playAdditive(AnimRef.Clips.vmFire(), 1.2);
+          if (vmAnim && AnimRef) {
+            var trFire = AnimRef.Clips.vmTrabucoFire ? AnimRef.Clips.vmTrabucoFire() : AnimRef.Clips.vmFire();
+            vmAnim.playAdditive(trFire, 1.0);
+          }
           recoil = 1.55;
+          recoilZSpring.vel += 2.65;
+          recoilPitchSpring.vel += 4.8;
+          recoilRollSpring.vel += (Math.random() - 0.5) * 3.2;
           pitchKick += 0.065 + Math.random() * 0.025;
           yawKick += (Math.random() - 0.5) * 0.02;
           sfxCall('blunderbuss');
@@ -813,6 +911,9 @@ var createPlayer = (function () {
           }
           if (vmAnim && AnimRef) vmAnim.playAdditive(AnimRef.Clips.vmFire(), 1);
           recoil = 1.15;
+          recoilZSpring.vel += 1.65;
+          recoilPitchSpring.vel += 3.1;
+          recoilRollSpring.vel += (Math.random() - 0.5) * 2.0;
           pitchKick += 0.038 + Math.random() * 0.02;
           yawKick += (Math.random() - 0.5) * 0.012;
           sfxCall('shot');
@@ -857,6 +958,9 @@ var createPlayer = (function () {
           state.activeReloadState = 'perfect';
           activeReloadAttempted = true;
           sfxCall('activeReload');
+          if (vmAnim && AnimRef && AnimRef.Clips.vmReloadPerfect) {
+            vmAnim.playAdditive(AnimRef.Clips.vmReloadPerfect(), 1);
+          }
           if (typeof hooks.onActiveReload === 'function') hooks.onActiveReload('perfect');
           syncStateAmmo();
           syncViewmodel();
@@ -866,6 +970,10 @@ var createPlayer = (function () {
           activeReloadAttempted = true;
           state.reloadingUntil += (COMBAT_CFG.activeReloadJamPenalty || 0.35);
           state.activeReloadState = 'jammed';
+          if (vmAnim && AnimRef && AnimRef.Clips.vmReloadJam) {
+            vmAnim.playAdditive(AnimRef.Clips.vmReloadJam(), 1);
+          }
+          recoilRollSpring.vel += 2.8;
           if (typeof hooks.onActiveReload === 'function') hooks.onActiveReload('jam');
           return false;
         }
@@ -916,7 +1024,26 @@ var createPlayer = (function () {
       currentKey = next;
       blocking = false;
       state.blocking = false;
+      meleeSwing = 0;
       if (currentKey === 'sable') aiming = false;
+      // Agile holster -> mesh swap -> equip sequence (~0.22 s), cancelable mid-swap.
+      if (vmAnim && AnimRef && AnimRef.Clips.vmHolster && AnimRef.Clips.vmEquip) {
+        pendingWeaponKey = next;
+        if (switchPhase === 'none') {
+          switchPhase = 'holster';
+          switchTimer = 0.085;
+          vmState = '';
+        } else if (switchPhase === 'equip') {
+          switchPhase = 'holster';
+          switchTimer = 0.065;
+          vmState = '';
+        }
+      } else {
+        visualWeaponKey = next;
+        switchPhase = 'none';
+        switchTimer = 0;
+        pendingWeaponKey = null;
+      }
       syncViewmodel();
       syncStateAmmo();
       return currentKey;
@@ -926,13 +1053,30 @@ var createPlayer = (function () {
       var res = resolveMeleeDefenseFn
         ? resolveMeleeDefenseFn(damage, blocking && currentKey === 'sable', blockStartedAt, state.time || 0)
         : { damage: damage, parried: false, blocked: false };
+      if (res.parried || res.blocked) {
+        if (effects && typeof effects.parrySpark === 'function') {
+          if (typeof camera.updateMatrixWorld === 'function') camera.updateMatrixWorld(true);
+          camera.getWorldDirection(forwardVec);
+          panWorldPoint.copy(camera.position).addScaledVector(forwardVec, 0.72);
+          panWorldPoint.y -= 0.08;
+          effects.parrySpark(panWorldPoint, forwardVec, !!res.parried);
+        }
+      }
       if (res.parried) {
         if (vmAnim && AnimRef && AnimRef.Clips.vmParryRiposte) {
           vmAnim.playAdditive(AnimRef.Clips.vmParryRiposte(), 1);
         }
+        recoilRollSpring.vel -= 3.2;
+        tasselSpring.vel -= 8;
         sfxCall('parry');
         if (state.stats) state.stats.parries = (state.stats.parries || 0) + 1;
       } else if (res.blocked) {
+        if (vmAnim && AnimRef && AnimRef.Clips.vmSabreBlockHit) {
+          vmAnim.playAdditive(AnimRef.Clips.vmSabreBlockHit(), 1);
+        }
+        recoilZSpring.vel += 1.1;
+        recoilRollSpring.vel += 2.2;
+        tasselSpring.vel += 6;
         sfxCall('parry');
       }
       return res;
@@ -1005,21 +1149,75 @@ var createPlayer = (function () {
         syncStateAmmo();
       }
 
-      // Ramrod plunging animation during reload.
-      if (vmMusket && vmMusket.userData && vmMusket.userData.ramrod && vmMusket.userData.ramrodBasePos) {
-        var ramrod = vmMusket.userData.ramrod;
-        var basePos = vmMusket.userData.ramrodBasePos;
-        if (isReloading() && currentKey === 'mosquete' && !isHealing()) {
-          var dur = WEAPONS.mosquete.reloadTime || 2.6;
-          var elapsed = dur - Math.max(0, (state.reloadingUntil || 0) - (state.time || 0));
-          if (elapsed >= 1.25 && elapsed <= 2.2) {
-            var stroke = Math.sin(((elapsed - 1.25) / 0.9) * Math.PI * 2);
-            ramrod.position.set(basePos.x, basePos.y + 0.055, basePos.z - 0.52 + Math.max(0, stroke) * 0.25);
+      // Agile weapon-swap state machine (~0.085 s holster -> swap -> 0.14 s equip).
+      if (switchPhase !== 'none') {
+        switchTimer -= dt;
+        if (switchPhase === 'holster' && switchTimer <= 0) {
+          visualWeaponKey = pendingWeaponKey || currentKey;
+          switchPhase = 'equip';
+          switchTimer = 0.14;
+          vmState = '';
+        } else if (switchPhase === 'equip' && switchTimer <= 0) {
+          switchPhase = 'none';
+          switchTimer = 0;
+          pendingWeaponKey = null;
+          vmState = '';
+        }
+      }
+
+      // Smooth continuous ramrod + articulated flintlock hammer on musket.
+      if (vmMusket && vmMusket.userData) {
+        var reloadMusket = isReloading() && visualWeaponKey === 'mosquete' && !isHealing();
+        var mDur = WEAPONS.mosquete.reloadTime || 2.6;
+        var mElapsed = reloadMusket
+          ? mDur - Math.max(0, (state.reloadingUntil || 0) - (state.time || 0))
+          : 0;
+        if (vmMusket.userData.ramrod && vmMusket.userData.ramrodBasePos) {
+          var ramrod = vmMusket.userData.ramrod;
+          var basePos = vmMusket.userData.ramrodBasePos;
+          if (reloadMusket) {
+            var extract = smoothstep(1.10, 1.30, mElapsed);
+            var reseat = smoothstep(2.08, 2.30, mElapsed);
+            var ramAct = extract * (1 - reseat);
+            var stroke = Math.max(0, Math.sin(((mElapsed - 1.25) / 0.86) * Math.PI * 2));
+            ramrod.position.set(
+              basePos.x,
+              basePos.y + 0.055 * ramAct,
+              basePos.z - 0.50 * ramAct + 0.24 * stroke * ramAct
+            );
           } else {
-            ramrod.position.copy(basePos);
+            ramrod.position.lerp(basePos, Math.min(1, dt * 16));
           }
-        } else {
-          ramrod.position.copy(basePos);
+        }
+        if (vmMusket.userData.hammer) {
+          if (hammerFallTimer > 0) hammerFallTimer = Math.max(0, hammerFallTimer - dt);
+          var hammerTarget = vmMusket.userData.hammerBaseRotX != null ? vmMusket.userData.hammerBaseRotX : -0.55;
+          if (hammerFallTimer > 0) {
+            hammerTarget = 0.36; // flint strikes the frizzen
+          } else if (reloadMusket) {
+            if (mElapsed < 0.35) hammerTarget = 0.36 - 0.60 * smoothstep(0.05, 0.35, mElapsed);
+            else if (mElapsed < 2.05) hammerTarget = -0.24; // half-cock while priming & ramming
+            else hammerTarget = -0.24 - 0.31 * smoothstep(2.05, 2.45, mElapsed); // full-cock ready
+          } else if ((clips.mosquete || 0) <= 0) {
+            hammerTarget = 0.36;
+          }
+          var hRate = hammerFallTimer > 0 ? 45 : 14;
+          vmMusket.userData.hammer.rotation.x += (hammerTarget - vmMusket.userData.hammer.rotation.x) * Math.min(1, dt * hRate);
+        }
+      }
+
+      // Delicate rising smoke wisp from warm barrel right after firing.
+      if (barrelWispTimer > 0 && effects && typeof effects.barrelWisp === 'function') {
+        barrelWispTimer = Math.max(0, barrelWispTimer - dt);
+        barrelWispAccum += dt;
+        if (barrelWispAccum >= 0.14 && (visualWeaponKey === 'mosquete' || visualWeaponKey === 'trabuco')) {
+          barrelWispAccum = 0;
+          if (typeof camera.updateMatrixWorld === 'function') camera.updateMatrixWorld(true);
+          camera.getWorldDirection(forwardVec);
+          rightVec.set(-forwardVec.z, 0, forwardVec.x);
+          muzzlePoint.copy(camera.position).addScaledVector(forwardVec, 0.62).addScaledVector(rightVec, 0.13);
+          muzzlePoint.y -= 0.08;
+          effects.barrelWisp(muzzlePoint);
         }
       }
 
@@ -1044,9 +1242,9 @@ var createPlayer = (function () {
       var speed = WALK_SPEED * (run ? RUN_MULT : 1) * (1 - crouchBlend * (1 - WALK_SPEED_CROUCH));
       var targetVx = 0;
       var targetVz = 0;
+      forwardVec.set(-Math.sin(yaw), 0, -Math.cos(yaw));
+      rightVec.set(Math.cos(yaw), 0, -Math.sin(yaw));
       if (input) {
-        forwardVec.set(-Math.sin(yaw), 0, -Math.cos(yaw));
-        rightVec.set(Math.cos(yaw), 0, -Math.sin(yaw));
         var dir = new THREE.Vector3()
           .addScaledVector(forwardVec, moveZ)
           .addScaledVector(rightVec, moveX);
@@ -1064,6 +1262,7 @@ var createPlayer = (function () {
       if (jumpQueued) {
         if (preGrounded && state.phase === 'playing') {
           body.velocity.y = JUMP_SPEED;
+          airYSpring.vel -= 0.85;
           jumpQueued = false;
         } else if ((state.time || 0) - jumpQueuedAt > 0.2) {
           jumpQueued = false;
@@ -1082,7 +1281,7 @@ var createPlayer = (function () {
         sfxCall('step');
       }
 
-      // Weapon kicks, landing dip and melee swing recovery.
+      // Weapon kicks, secondary spring-damper physics, landing dip & melee recovery.
       recoil = Math.max(0, recoil - dt * 3.2);
       pitchKick *= Math.exp(-9 * dt);
       yawKick *= Math.exp(-9 * dt);
@@ -1091,12 +1290,37 @@ var createPlayer = (function () {
       if (Math.abs(pitchKick) < 1e-5) pitchKick = 0;
       if (Math.abs(yawKick) < 1e-5) yawKick = 0;
 
+      var strafeVel = body.velocity.x * rightVec.x + body.velocity.z * rightVec.z;
+      var swayTargetX = Math.max(-0.045, Math.min(0.045, -lookDeltaX * 0.55));
+      var swayTargetY = Math.max(-0.035, Math.min(0.035, lookDeltaY * 0.48));
+      lookDeltaX = 0;
+      lookDeltaY = 0;
+
+      var swayAtten = 1 - aimProgress * 0.82;
+      var swayX = tickSpring(swayXSpring, swayTargetX * swayAtten, 150, 17, dt);
+      var swayY = tickSpring(swayYSpring, swayTargetY * swayAtten, 150, 17, dt);
+      var strafeRollTarget = Math.max(-0.042, Math.min(0.042, -strafeVel * 0.009));
+      var strafeRoll = tickSpring(strafeRollSpring, strafeRollTarget, 125, 17, dt);
+      var airTargetY = preGrounded ? 0 : Math.max(-0.045, Math.min(0.045, -body.velocity.y * 0.008));
+      var airY = tickSpring(airYSpring, airTargetY, 155, 16, dt);
+      var landBounce = tickSpring(landSpring, 0, 185, 15, dt);
+      var recoilZ = Math.max(-0.03, tickSpring(recoilZSpring, 0, 210, 21, dt));
+      var recoilPitch = tickSpring(recoilPitchSpring, 0, 220, 19, dt);
+      var recoilRoll = tickSpring(recoilRollSpring, 0, 180, 17, dt);
+
+      if (vmSabre && vmSabre.userData && vmSabre.userData.tassel) {
+        var tasselTarget = swayX * 7.5 + strafeRoll * 4.0 + Math.sin(bobPhase) * 0.14 * bobBlend;
+        var tasselAngle = tickSpring(tasselSpring, tasselTarget, 82, 7.2, dt);
+        vmSabre.userData.tassel.rotation.z = Math.max(-0.95, Math.min(0.95, tasselAngle));
+        vmSabre.userData.tassel.rotation.x = Math.min(0.55, Math.abs(tasselAngle) * 0.35 + (sprinting ? 0.3 : 0));
+      }
+
       updateCannonChoice(dt);
       updateJingalChoice(dt);
       updateMedicalChoice();
       updateInteractHint();
 
-      var targetAim = (aiming && (currentKey === 'mosquete' || currentKey === 'trabuco') && !isReloading() && !isHealing()) ? 1 : 0;
+      var targetAim = (aiming && (currentKey === 'mosquete' || currentKey === 'trabuco') && !isReloading() && !isHealing() && switchPhase === 'none') ? 1 : 0;
       aimProgress += (targetAim - aimProgress) * Math.min(1, dt * 12);
 
       // Smooth continuous FOV zoom during ADS
@@ -1117,30 +1341,31 @@ var createPlayer = (function () {
         }
       }
 
-      // Viewmodel bob + recoil + ADS centering + sable swing.
+      // Viewmodel bob + spring sway + crouch cant + spring recoil + ADS centering.
       var bobBlendCurrent = bobBlend * (1 - aimProgress * 0.88);
       var bobY = Math.sin(bobPhase * 2) * 0.014 * bobBlendCurrent;
       var bobX = Math.cos(bobPhase) * 0.010 * bobBlendCurrent;
+      var crouchCant = crouchBlend * (1 - aimProgress * 0.85);
 
-      var hipX = VM_BASE.x + bobX;
-      var hipY = VM_BASE.y + bobY;
-      var hipZ = VM_BASE.z + recoil * 0.18;
+      var hipX = VM_BASE.x + bobX + swayX - crouchCant * 0.014;
+      var hipY = VM_BASE.y + bobY + swayY + airY + landBounce - crouchCant * 0.012;
+      var hipZ = VM_BASE.z + recoilZ * 0.95 + recoil * 0.05;
 
       // Iron sights alignment target in camera space
-      var adsX = -0.016;
-      var adsY = -0.012;
-      var adsZ = 0.045 + recoil * 0.12;
+      var adsX = -0.016 + swayX * 0.45;
+      var adsY = -0.012 + swayY * 0.45 + landBounce * 0.35;
+      var adsZ = 0.045 + recoilZ * 0.62 + recoil * 0.03;
 
       viewmodel.position.set(
         hipX * (1 - aimProgress) + adsX * aimProgress,
         hipY * (1 - aimProgress) + adsY * aimProgress,
         hipZ * (1 - aimProgress) + adsZ * aimProgress
       );
-      viewmodel.rotation.y = 0.08 * (1 - aimProgress) - 0.005 * aimProgress;
-      viewmodel.rotation.x = recoil * 0.22;
-      viewmodel.rotation.z = meleeSwing > 0
-        ? Math.sin((0.36 - meleeSwing) / 0.36 * Math.PI) * 0.14
-        : 0;
+      viewmodel.rotation.y = (0.08 * (1 - aimProgress) - 0.005 * aimProgress) + swayX * 1.4;
+      viewmodel.rotation.x = recoilPitch * 0.42 + recoil * 0.05 + swayY * 1.1;
+      viewmodel.rotation.z = strafeRoll * (1 - aimProgress * 0.7) + crouchCant * 0.065 + recoilRoll * 0.28 + (
+        meleeSwing > 0 ? Math.sin((0.40 - Math.min(0.40, meleeSwing)) / 0.40 * Math.PI) * 0.10 : 0
+      );
 
       syncViewmodel();
       if (vmAnim) vmAnim.update(dt);
@@ -1168,6 +1393,7 @@ var createPlayer = (function () {
       var groundedNow = physics.isGrounded();
       if (!preGrounded && groundedNow && preFallSpeed < -3) {
         landDip = Math.min(0.16, -preFallSpeed * 0.02);
+        landSpring.vel -= Math.min(1.6, -preFallSpeed * 0.22);
         sfxCall('step');
       }
       lastGrounded = groundedNow;
@@ -1185,7 +1411,7 @@ var createPlayer = (function () {
       );
       camera.rotation.x = pitch + pitchKick + shake.roll * 0.35;
       camera.rotation.y = yaw + yawKick;
-      camera.rotation.z = shake.roll;
+      camera.rotation.z = shake.roll + strafeRollSpring.pos * 0.32;
     }
 
     function addShake(amount) {

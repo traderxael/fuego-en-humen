@@ -185,3 +185,16 @@ test('rocketeer fires Congreve rockets and wave 5+ marines climb ladders', () =>
   assert.strictEqual(marine.userData.aiState, 'climb');
   assert.strictEqual(ladders[0].visible, true);
 });
+
+test('officer archetype carries officer-saber and staggerEnemy applies parry stagger cleanly', () => {
+  const { physics } = fakePhysics();
+  Enemies.bindPhysics(physics);
+  const scene = new THREE.Scene();
+  const enemies = [];
+  Enemies.spawnWave(scene, { count: 1, interval: 1, hp: 100, damage: 15, archetypes: ['officer'] }, enemies, 3);
+  const officer = enemies[0];
+  assert.strictEqual(officer.userData.archetype, 'officer');
+  assert.strictEqual(officer.userData.rig.weapon.userData.type, 'officer-saber');
+  Enemies.staggerEnemy(officer, 1.4, { x: 0, z: 10 });
+  assert.ok(officer.userData.stagger >= 1.4);
+});

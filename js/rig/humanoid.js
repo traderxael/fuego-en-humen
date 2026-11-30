@@ -450,7 +450,7 @@ var Rig = (function () {
         color: color, metalness: metal ? 0.68 : 0.0, roughness: rough || 0.6, flatShading: true,
       });
     }
-    var wood = std(pal.leather, false, 0.82);
+    var wood = std((pal && pal.leather) || 0x5c3a22, false, 0.82);
     var iron = std(0x3b3b42, true, 0.38);
     var brass = std(0xc9a84a, true, 0.35);
 
@@ -480,14 +480,22 @@ var Rig = (function () {
     var buttPlate = new THREE.Mesh(new THREE.BoxGeometry(0.056 * s, 0.116 * s, 0.012 * s), brass);
     buttPlate.position.set(0, -0.03 * s, 0.452 * s);
 
-    // Detailed flintlock plate, priming pan, frizzen and cock
+    // Detailed flintlock plate, priming pan, frizzen and articulated cock (hammer)
     var lock = new THREE.Mesh(new THREE.BoxGeometry(0.014 * s, 0.046 * s, 0.12 * s), iron);
     lock.position.set(0.028 * s, 0.002 * s, 0.09 * s);
     var pan = new THREE.Mesh(new THREE.BoxGeometry(0.018 * s, 0.014 * s, 0.03 * s), brass);
     pan.position.set(0.032 * s, 0.014 * s, 0.06 * s);
+    var frizzen = new THREE.Mesh(new THREE.BoxGeometry(0.010 * s, 0.032 * s, 0.012 * s), iron);
+    frizzen.position.set(0.033 * s, 0.032 * s, 0.048 * s);
+    frizzen.rotation.x = 0.22;
+    var hammerPivot = new THREE.Group();
+    hammerPivot.position.set(0.035 * s, 0.008 * s, 0.105 * s);
+    hammerPivot.rotation.x = -0.55; // full-cock ready position
     var hammer = new THREE.Mesh(new THREE.BoxGeometry(0.012 * s, 0.048 * s, 0.022 * s), iron);
-    hammer.position.set(0.035 * s, 0.03 * s, 0.105 * s);
-    hammer.rotation.x = -0.35;
+    hammer.position.set(0, 0.022 * s, 0);
+    var flintJaw = new THREE.Mesh(new THREE.BoxGeometry(0.014 * s, 0.014 * s, 0.020 * s), brass);
+    flintJaw.position.set(0, 0.044 * s, -0.008 * s);
+    hammerPivot.add(hammer, flintJaw);
     var triggerGuard = new THREE.Mesh(new THREE.BoxGeometry(0.014 * s, 0.032 * s, 0.075 * s), brass);
     triggerGuard.position.set(0, -0.068 * s, 0.16 * s);
 
@@ -498,12 +506,62 @@ var Rig = (function () {
     bayonet.rotation.x = -Math.PI / 2;
     bayonet.position.set(0, 0, -0.76 * s);
 
-    g.add(barrel, frontSight, rearSight, stock, foreStock, butt, buttPlate, lock, pan, hammer, triggerGuard, ramrod, bayonet);
+    g.add(barrel, frontSight, rearSight, stock, foreStock, butt, buttPlate, lock, pan, frizzen, hammerPivot, triggerGuard, ramrod, bayonet);
     g.userData = {
       type: 'musket',
       ramrod: ramrod,
       ramrodBasePos: ramrod.position.clone(),
+      hammer: hammerPivot,
+      hammerBaseRotX: -0.55,
+      frizzen: frizzen,
+      pan: pan,
+      muzzleLocal: new THREE.Vector3(0, 0, -0.68 * s),
     };
+    return g;
+  }
+
+  // 1841 British infantry/naval officer saber with brass knuckle-bow guard.
+  function buildOfficerSaber(pal, scale) {
+    var g = new THREE.Group();
+    var s = scale || 1;
+    function std(color, metal, rough) {
+      return new THREE.MeshStandardMaterial({
+        color: color, metalness: metal ? 0.78 : 0.0, roughness: rough || 0.4, flatShading: true,
+      });
+    }
+    var steel = std(0xe0e5ec, true, 0.22);
+    var brass = std(0xd4b04c, true, 0.30);
+    var leather = std((pal && pal.leather) || 0x35251a, false, 0.85);
+    var knotMat = std(0xd8b34a, false, 0.75);
+
+    var grip = new THREE.Mesh(new THREE.CylinderGeometry(0.017 * s, 0.020 * s, 0.15 * s, 7), leather);
+    grip.rotation.x = Math.PI / 2;
+    grip.position.set(0, 0, 0.08 * s);
+
+    var pommel = new THREE.Mesh(new THREE.SphereGeometry(0.024 * s, 7, 6), brass);
+    pommel.position.set(0, 0, 0.16 * s);
+
+    var guard = new THREE.Mesh(new THREE.CylinderGeometry(0.052 * s, 0.052 * s, 0.014 * s, 10), brass);
+    guard.rotation.x = Math.PI / 2;
+    guard.position.set(0, 0.005 * s, -0.005 * s);
+
+    var bow = new THREE.Mesh(new THREE.BoxGeometry(0.012 * s, 0.048 * s, 0.16 * s), brass);
+    bow.position.set(0, -0.036 * s, 0.075 * s);
+
+    var bladeBase = new THREE.Mesh(new THREE.BoxGeometry(0.016 * s, 0.042 * s, 0.44 * s), steel);
+    bladeBase.position.set(0, 0.016 * s, -0.22 * s);
+    var bladeMid = new THREE.Mesh(new THREE.BoxGeometry(0.013 * s, 0.036 * s, 0.34 * s), steel);
+    bladeMid.position.set(0, 0.048 * s, -0.58 * s);
+    bladeMid.rotation.x = 0.14;
+    var bladeTip = new THREE.Mesh(new THREE.ConeGeometry(0.022 * s, 0.14 * s, 4), steel);
+    bladeTip.position.set(0, 0.082 * s, -0.80 * s);
+    bladeTip.rotation.x = -Math.PI / 2 + 0.18;
+
+    var knot = new THREE.Mesh(new THREE.ConeGeometry(0.018 * s, 0.09 * s, 6), knotMat);
+    knot.position.set(0, -0.05 * s, 0.17 * s);
+
+    g.add(grip, pommel, guard, bow, bladeBase, bladeMid, bladeTip, knot);
+    g.userData = { type: 'officer-saber' };
     return g;
   }
 
@@ -611,13 +669,14 @@ var Rig = (function () {
     };
 
     if (options.weapon !== false) {
-      var musket = buildMusket(pal, 1);
-      // The bone sits at the right hand; the musket is aligned so the stock
-      // lands in the fist and the barrel points forward.
-      musket.position.set(0, 0, 0.02);
-      musket.rotation.set(0, 0, 0);
-      rig.byName.weapon.add(musket);
-      rig.weapon = musket;
+      var wantSaber = options.weapon === 'saber' || (variant === 'officer' && options.weapon !== 'musket');
+      var weaponMesh = wantSaber ? buildOfficerSaber(pal, 1) : buildMusket(pal, 1);
+      // The bone sits at the right hand; the weapon is aligned so the grip
+      // lands in the fist and the barrel/blade points forward.
+      weaponMesh.position.set(0, 0, 0.02);
+      weaponMesh.rotation.set(0, 0, 0);
+      rig.byName.weapon.add(weaponMesh);
+      rig.weapon = weaponMesh;
     }
 
     return rig;
@@ -748,6 +807,7 @@ var Rig = (function () {
     buildSoldier: buildSoldier,
     buildViewmodel: buildViewmodel,
     buildMusket: buildMusket,
+    buildOfficerSaber: buildOfficerSaber,
   };
 })();
 

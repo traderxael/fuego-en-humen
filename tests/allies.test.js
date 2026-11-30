@@ -135,3 +135,9 @@ test('la animación sigue el estado: apuntan al enemigo y caminan en patrulla', 
   assert.equal(mobile.pivot.userData.animState, 'walk');
   assert.ok(mobile.pivot.userData.animator.updates > 0, 'el animador avanza');
 });
+
+test('los aliados soportan refresco visual a GLB y recarga post-disparo', () => {
+  const run = setup();
+  assert.equal(typeof run.allies.refreshVisuals, 'function');
+  assert.equal(run.allies.refreshVisuals(), 0, 'sin GLB cargado no sustituye visuales');
+});

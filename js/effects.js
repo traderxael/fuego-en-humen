@@ -59,6 +59,55 @@ var Effects = (function () {
     var muzzleLightMaxLife = 0.08;
     var muzzleLightPeak = 0;
 
+    // Reusable crescent ribbon mesh for Qing saber slash arcs (zero lights, zero per-swing allocation).
+    var slashGroup = new THREE.Group();
+    slashGroup.visible = false;
+    var slashMat = new THREE.MeshBasicMaterial({
+      color: 0xfff0cc,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      vertexColors: true,
+    });
+    var slashSegs = 16;
+    var slashVerts = [];
+    var slashCols = [];
+    var slashIdx = [];
+    var arcStart = -Math.PI * 0.30;
+    var arcEnd = Math.PI * 0.30;
+    for (var si = 0; si <= slashSegs; si++) {
+      var u = si / slashSegs;
+      var ang = arcStart + (arcEnd - arcStart) * u;
+      var ca = Math.cos(ang);
+      var sa = Math.sin(ang);
+      var taper = Math.sin(u * Math.PI);
+      var rIn = 0.46;
+      var rOut = 0.48 + 0.095 * taper;
+      slashVerts.push(ca * rIn, sa * rIn, 0);
+      slashVerts.push(ca * rOut, sa * rOut, 0);
+      slashCols.push(0.45 * taper, 0.48 * taper, 0.52 * taper);
+      slashCols.push(1.0 * taper, 0.96 * taper, 0.86 * taper);
+      if (si < slashSegs) {
+        var b0 = si * 2;
+        slashIdx.push(b0, b0 + 1, b0 + 2, b0 + 1, b0 + 3, b0 + 2);
+      }
+    }
+    var slashGeo = new THREE.BufferGeometry();
+    slashGeo.setAttribute('position', new THREE.Float32BufferAttribute(slashVerts, 3));
+    slashGeo.setAttribute('color', new THREE.Float32BufferAttribute(slashCols, 3));
+    slashGeo.setIndex(slashIdx);
+    var slashMesh = new THREE.Mesh(slashGeo, slashMat);
+    slashMesh.frustumCulled = false;
+    slashGroup.add(slashMesh);
+    scene.add(slashGroup);
+    var slashLife = 0;
+    var slashMaxLife = 0.15;
+    var slashSpinDir = 1;
+    var _slashMat4 = new THREE.Matrix4();
+    var _slashZ = new THREE.Vector3();
+
     function triggerLight(point, colorHex, intensity, duration) {
       if (!point) return;
       muzzleLight.position.set(point.x, point.y + 0.15, point.z);
@@ -159,6 +208,19 @@ var Effects = (function () {
         muzzleLight.intensity = muzzleLightLife > 0
           ? muzzleLightPeak * (muzzleLightLife / Math.max(0.01, muzzleLightMaxLife))
           : 0;
+      }
+      if (slashLife > 0) {
+        slashLife -= dt;
+        if (slashLife <= 0) {
+          slashGroup.visible = false;
+          slashMat.opacity = 0;
+        } else {
+          var sProg = 1 - slashLife / slashMaxLife;
+          slashMesh.rotation.z += slashSpinDir * dt * 11.5;
+          var sScale = 0.92 + sProg * 0.22;
+          slashMesh.scale.set(sScale, sScale, 1);
+          slashMat.opacity = 0.44 * Math.sin(Math.min(1, sProg * 1.15) * Math.PI) * (1 - sProg * 0.45);
+        }
       }
 
       var pools = [softPool, glowPool];
@@ -445,27 +507,33 @@ var Effects = (function () {
       }
     }
 
-    // Slow, faint smoke rising from a damaged-fort scorch. Cheap: 1-2 soft
-    // particles so the whole fort smoulders without draining the shared pool.
-    function smoke(point) {
+    // Slow, faint smoke rising from a damaged-fort scorch or cinematic plume.
+    // Optional `opts` lets cinematics tune color (e.g. white lime steam vs black coal soot),
+    // scale, opacity and buoyancy while remaining 100% backward compatible.
+    function smoke(point, opts) {
       if (!point) return;
-      var n = 1 + (Math.random() < 0.5 ? 1 : 0);
+      opts = opts || {};
+      var n = opts.count != null ? opts.count : (1 + (Math.random() < 0.5 ? 1 : 0));
+      var baseScale = opts.scale != null ? opts.scale : 0.4;
+      var baseRise = opts.rise != null ? opts.rise : 0.5;
+      var baseLife = opts.life != null ? opts.life : 2.2;
+      var spread = opts.spread != null ? opts.spread : 0.3;
       for (var i = 0; i < n; i++) {
         puff(
-          point.x + (Math.random() - 0.5) * 0.3,
+          point.x + (Math.random() - 0.5) * spread,
           point.y + Math.random() * 0.2,
-          point.z + (Math.random() - 0.5) * 0.3,
-          (Math.random() - 0.5) * 0.25,
-          0.5 + Math.random() * 0.35,
-          (Math.random() - 0.5) * 0.25,
+          point.z + (Math.random() - 0.5) * spread,
+          (opts.vx || 0) + (Math.random() - 0.5) * 0.28,
+          baseRise + Math.random() * 0.35,
+          (opts.vz || 0) + (Math.random() - 0.5) * 0.28,
           {
-            life: 2.2 + Math.random() * 0.8,
-            scale: 0.4 + Math.random() * 0.25,
-            grow: 0.7,
-            gravity: -0.05,
-            drag: 0.4,
-            color: 0x555049,
-            opacity: 0.22,
+            life: baseLife + Math.random() * 0.8,
+            scale: baseScale + Math.random() * 0.25,
+            grow: opts.grow != null ? opts.grow : 0.7,
+            gravity: opts.gravity != null ? opts.gravity : -0.05,
+            drag: opts.drag != null ? opts.drag : 0.4,
+            color: opts.color != null ? opts.color : 0x555049,
+            opacity: opts.opacity != null ? opts.opacity : 0.22,
           }
         );
       }
@@ -533,39 +601,43 @@ var Effects = (function () {
       };
     }
 
-    function fireColumn(point, dt) {
+    function fireColumn(point, dt, opts) {
       if (!point) return;
-      fireAccum += dt || 0.016;
-      var step = quality === 'low' ? 0.24 : (quality === 'medium' ? 0.14 : 0.09);
-      if (fireAccum < step) return;
-      fireAccum = 0;
+      opts = opts || {};
+      if (!opts.force) {
+        fireAccum += dt || 0.016;
+        var step = quality === 'low' ? 0.24 : (quality === 'medium' ? 0.14 : 0.09);
+        if (fireAccum < step) return;
+        fireAccum = 0;
+      }
+      var sc = opts.scale != null ? opts.scale : 1;
       glow({
-        x: point.x + (Math.random() - 0.5) * 0.45,
-        y: (point.y || 0.2) + 0.15,
-        z: point.z + (Math.random() - 0.5) * 0.45,
-        vx: (Math.random() - 0.5) * 0.35,
-        vy: 1.2 + Math.random() * 1.1,
-        vz: (Math.random() - 0.5) * 0.35,
+        x: point.x + (Math.random() - 0.5) * 0.45 * sc,
+        y: (point.y || 0.2) + 0.15 * sc,
+        z: point.z + (Math.random() - 0.5) * 0.45 * sc,
+        vx: (Math.random() - 0.5) * 0.35 * sc,
+        vy: (1.2 + Math.random() * 1.1) * sc,
+        vz: (Math.random() - 0.5) * 0.35 * sc,
         life: 0.42 + Math.random() * 0.25,
-        scale: 0.35 + Math.random() * 0.25,
-        grow: 0.35,
+        scale: (0.35 + Math.random() * 0.25) * sc,
+        grow: 0.35 * sc,
         color: Math.random() < 0.5 ? 0xff7722 : 0xffbb44,
-        opacity: 0.72,
+        opacity: 0.78,
       });
       puff(
-        point.x + (Math.random() - 0.5) * 0.4,
-        (point.y || 0.2) + 0.45,
-        point.z + (Math.random() - 0.5) * 0.4,
-        (Math.random() - 0.5) * 0.25,
-        0.9 + Math.random() * 0.5,
-        (Math.random() - 0.5) * 0.25,
+        point.x + (Math.random() - 0.5) * 0.4 * sc,
+        (point.y || 0.2) + 0.45 * sc,
+        point.z + (Math.random() - 0.5) * 0.4 * sc,
+        (Math.random() - 0.5) * 0.25 * sc,
+        (0.9 + Math.random() * 0.5) * sc,
+        (Math.random() - 0.5) * 0.25 * sc,
         {
           life: 1.6 + Math.random() * 0.8,
-          scale: 0.38,
-          grow: 0.85,
+          scale: 0.38 * sc,
+          grow: 0.85 * sc,
           gravity: -0.08,
           color: 0x3b3630,
-          opacity: 0.26,
+          opacity: 0.28,
         }
       );
     }
@@ -616,6 +688,119 @@ var Effects = (function () {
           opacity: 0.78,
         });
       }
+    }
+
+    function flintSpark(point) {
+      if (!point) return;
+      var count = quality === 'low' ? 2 : 5;
+      for (var i = 0; i < count; i++) {
+        glow({
+          x: point.x + (Math.random() - 0.5) * 0.03,
+          y: point.y + (Math.random() - 0.5) * 0.03,
+          z: point.z + (Math.random() - 0.5) * 0.03,
+          vx: (Math.random() - 0.5) * 1.4,
+          vy: 0.4 + Math.random() * 1.1,
+          vz: (Math.random() - 0.5) * 1.4,
+          life: 0.08 + Math.random() * 0.08,
+          scale: 0.028 + Math.random() * 0.018,
+          gravity: 3.2,
+          color: Math.random() < 0.5 ? 0xffe478 : 0xffaa33,
+          opacity: 0.95,
+        });
+      }
+      if (quality !== 'low') {
+        puff(point.x, point.y, point.z, (Math.random() - 0.5) * 0.25, 0.35, (Math.random() - 0.5) * 0.25, {
+          life: 0.36,
+          scale: 0.07,
+          grow: 0.28,
+          gravity: -0.1,
+          color: 0xeae5dc,
+          opacity: 0.32,
+        });
+      }
+    }
+
+    function parrySpark(point, dir, isPerfect) {
+      if (!point) return;
+      var dx = dir ? dir.x : 0;
+      var dy = dir ? dir.y : 0;
+      var dz = dir ? dir.z : -1;
+      var count = quality === 'low' ? (isPerfect ? 6 : 3) : (isPerfect ? 15 : 7);
+      glow({
+        x: point.x, y: point.y, z: point.z,
+        life: isPerfect ? 0.12 : 0.08,
+        scale: isPerfect ? 0.48 : 0.26,
+        grow: isPerfect ? 2.6 : 1.4,
+        color: isPerfect ? 0xfff0a0 : 0xffd27a,
+        opacity: 0.95,
+      });
+      for (var i = 0; i < count; i++) {
+        glow({
+          x: point.x + (Math.random() - 0.5) * 0.08,
+          y: point.y + (Math.random() - 0.5) * 0.08,
+          z: point.z + (Math.random() - 0.5) * 0.08,
+          vx: dx * 1.2 + (Math.random() - 0.5) * (isPerfect ? 5.2 : 3.2),
+          vy: dy * 0.6 + 0.8 + Math.random() * (isPerfect ? 3.2 : 1.8),
+          vz: dz * 1.2 + (Math.random() - 0.5) * (isPerfect ? 5.2 : 3.2),
+          life: 0.16 + Math.random() * 0.22,
+          scale: isPerfect ? 0.05 : 0.036,
+          gravity: 5.8,
+          color: isPerfect ? (Math.random() < 0.5 ? 0xfff2a8 : 0xffb840) : 0xffe088,
+          opacity: 0.95,
+        });
+      }
+    }
+
+    function saberSlash(origin, forward, right, up, comboStep) {
+      if (!origin || !forward || !right || !up) return;
+      var step = comboStep === 2 ? 2 : (comboStep === 1 ? 1 : 0);
+      slashGroup.position.set(
+        origin.x + forward.x * 0.88 - up.x * 0.06,
+        origin.y + forward.y * 0.88 - up.y * 0.06,
+        origin.z + forward.z * 0.88 - up.z * 0.06
+      );
+      _slashZ.set(-forward.x, -forward.y, -forward.z).normalize();
+      _slashMat4.makeBasis(right, up, _slashZ);
+      slashGroup.quaternion.setFromRotationMatrix(_slashMat4);
+      if (step === 0) {
+        slashMesh.rotation.set(0.35, 0, -0.78);
+        slashSpinDir = 1;
+        slashMat.color.setHex(0xfff0cc);
+      } else if (step === 1) {
+        slashMesh.rotation.set(-0.28, 0, 0.72);
+        slashSpinDir = -1;
+        slashMat.color.setHex(0xffe6b0);
+      } else {
+        slashMesh.rotation.set(0.75, 0, -0.12);
+        slashSpinDir = 1;
+        slashMat.color.setHex(0xffffff);
+      }
+      slashMesh.scale.setScalar(step === 2 ? 1.15 : 0.95);
+      slashMaxLife = step === 2 ? 0.17 : 0.14;
+      slashLife = slashMaxLife;
+      slashMat.opacity = 0.62;
+      slashGroup.visible = true;
+    }
+
+    function barrelWisp(point) {
+      if (!point || quality === 'low') return;
+      puff(
+        point.x + (Math.random() - 0.5) * 0.04,
+        point.y + 0.02,
+        point.z + (Math.random() - 0.5) * 0.04,
+        (Math.random() - 0.5) * 0.12,
+        0.24 + Math.random() * 0.16,
+        (Math.random() - 0.5) * 0.12,
+        {
+          life: 0.75 + Math.random() * 0.35,
+          scale: 0.065,
+          grow: 0.22,
+          gravity: -0.14,
+          drag: 0.8,
+          color: 0xd8d4cc,
+          opacity: 0.24,
+        }
+      );
     }
 
     function setQuality(q) {
@@ -674,6 +859,10 @@ var Effects = (function () {
 
     return {
       muzzleFlash: muzzleFlash,
+      flintSpark: flintSpark,
+      parrySpark: parrySpark,
+      saberSlash: saberSlash,
+      barrelWisp: barrelWisp,
       impact: impact,
       explosion: explosion,
       smoke: smoke,

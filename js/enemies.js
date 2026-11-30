@@ -67,7 +67,11 @@ var Enemies = (function () {
       case 'idle': CLIP[name] = C.idle(); break;
       case 'walk': CLIP[name] = C.walk(1); break;
       case 'aim': CLIP[name] = C.aim(); break;
+      case 'reload': CLIP[name] = C.reload ? C.reload() : C.idle(); break;
       case 'melee': CLIP[name] = C.melee(); break;
+      case 'officerIdle': CLIP[name] = C.officerIdle ? C.officerIdle() : C.idle(); break;
+      case 'officerMelee': CLIP[name] = C.officerMelee ? C.officerMelee() : C.melee(); break;
+      case 'rocketeerFire': CLIP[name] = C.rocketeerFire ? C.rocketeerFire() : C.aim(); break;
       case 'fire': CLIP[name] = C.fire(); break;
       case 'hit': CLIP[name] = C.hit(); break;
       case 'death': CLIP[name] = C.death(); break;
@@ -134,23 +138,33 @@ var Enemies = (function () {
   function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
   // --- Animation ---------------------------------------------------------
-  // The rig follows the AI: marching while advancing, shouldered musket
-  // while shooting, bayonet thrust when it reaches the wall.
+  // The rig follows the AI: marching while advancing, shouldered musket or
+  // reloading between shots, officer saber stance, bayonet thrust at wall.
   function updateEnemyAnim(enemy, dt, speed) {
     var u = enemy.userData;
     var anim = u.animator;
     if (!anim) return;
+    if (u.reloadDelay > 0) u.reloadDelay = Math.max(0, u.reloadDelay - dt);
+    else if (u.reloadAnimT > 0) u.reloadAnimT = Math.max(0, u.reloadAnimT - dt);
+    if (u.rocketAnimT > 0) u.rocketAnimT = Math.max(0, u.rocketAnimT - dt);
+
+    var reloadingNow = u.aiState === 'shoot' && u.archetype !== 'rocketeer' && u.archetype !== 'officer' && u.reloadAnimT > 0 && u.reloadDelay <= 0;
     var want = u.aiState === 'climb' ? 'climb'
-      : u.aiState === 'shoot' ? (u.kneelShooter ? 'kneel' : 'aim')
-        : u.aiState === 'melee' ? 'melee'
-          : 'advance';
+      : (u.rocketAnimT > 0 && u.archetype === 'rocketeer') ? 'rocketeerFire'
+        : reloadingNow ? 'reload'
+          : u.aiState === 'shoot' ? (u.archetype === 'officer' ? 'officerIdle' : (u.kneelShooter ? 'kneel' : 'aim'))
+            : u.aiState === 'melee' ? (u.archetype === 'officer' ? 'officerMelee' : 'melee')
+              : 'advance';
     if (want !== u.animState) {
       u.animState = want;
-      if (want === 'melee') anim.play(clip('melee'), { fade: 0.12 });
+      if (want === 'melee' || want === 'officerMelee') anim.play(clip(want), { fade: 0.1 });
+      else if (want === 'rocketeerFire') anim.play(clip('rocketeerFire'), { fade: 0.14, restart: true });
+      else if (want === 'reload') anim.play(clip('reload'), { fade: 0.18, restart: true });
       else if (want === 'climb') anim.play(clip('climb'), { fade: 0.14 });
-      else if (want === 'kneel') anim.play(clip('kneel'), { fade: 0.28 });
-      else if (want === 'aim') anim.play(clip('aim'), { fade: 0.28 });
-      else anim.play(clip('walk'), { fade: 0.28 });
+      else if (want === 'kneel') anim.play(clip('kneel'), { fade: 0.24 });
+      else if (want === 'officerIdle') anim.play(clip('officerIdle'), { fade: 0.22 });
+      else if (want === 'aim') anim.play(clip('aim'), { fade: 0.24 });
+      else anim.play(clip('walk'), { fade: 0.24 });
     }
     anim.speed = want === 'advance' ? clamp((speed || 0) / SPEED, 0.35, 2.4) : 1;
     anim.update(dt);
@@ -270,8 +284,13 @@ var Enemies = (function () {
     rocketeer: { variant: 'marine', hp: 1.25, damage: 1.1, speed: 0.9, score: 275, label: 'Cohetero Congreve' },
   };
 
-  function attachRigWeapon(rig, visual) {
+  function attachRigWeapon(rig, visual, archetype) {
     if (!rig || !rig.weapon || !visual) return;
+    var kind = archetype === 'officer' ? 'saber' : 'musket';
+    if (ModelsRef && typeof ModelsRef.attachWeaponToSoldier === 'function') {
+      ModelsRef.attachWeaponToSoldier(visual, rig.weapon, kind);
+      return;
+    }
     visual.add(rig.weapon);
     rig.weapon.position.set(0.24, 1.08, -0.05);
     rig.weapon.rotation.set(0.72, 0, 0);
@@ -285,7 +304,7 @@ var Enemies = (function () {
     var visual = ModelsRef.makeBritishSoldier();
     if (!visual) return null;
     visual.position.y = -CENTER_Y;
-    attachRigWeapon(rig, visual);
+    attachRigWeapon(rig, visual, u ? u.archetype : 'rifleman');
     pivot.add(visual);
     if (u) u.visual = visual;
     return visual;
@@ -302,7 +321,10 @@ var Enemies = (function () {
     // The animator starts with no clip, so the march has to be started here:
     // the AI only plays a new clip when the state actually changes.
     var animator = AnimRef ? new AnimRef.Animator(rig) : null;
-    if (animator) animator.play(clip('walk'), { fade: 0 });
+    if (animator) {
+      animator.play(clip('walk'), { fade: 0 });
+      animator.time = Math.random() * 1.05;
+    }
     var wIdx = waveIndex || 1;
     var flankSpan = wIdx >= 4 ? 5.5 : 2.5;
     pivot.userData = {
@@ -318,6 +340,9 @@ var Enemies = (function () {
       targetX: 0,
       yaw: Math.PI,
       stagger: 0,
+      reloadDelay: 0,
+      reloadAnimT: 0,
+      rocketAnimT: 0,
       rig: rig,
       animator: animator,
       archetype: archetypeName || 'rifleman',
@@ -480,7 +505,18 @@ var Enemies = (function () {
     u.lastHitDir = { x: dx, z: dz };
     u.lastHitKind = kind;
     u.stagger = Math.max(u.stagger || 0, isCrit ? 0.42 : 0.28);
-    if (u.animator) u.animator.playAdditive(clip('hit'), 1);
+    var rightX = Math.cos(u.yaw || 0);
+    var rightZ = -Math.sin(u.yaw || 0);
+    var hitSide = (dx * rightX + dz * rightZ) >= 0 ? 1 : -1;
+    if (u.animator) {
+      var hitClip = (AnimRef && AnimRef.Clips && AnimRef.Clips.hit)
+        ? AnimRef.Clips.hit(hitSide, isCrit)
+        : clip('hit');
+      u.animator.playAdditive(hitClip, 1);
+    }
+    if (u.visual && ModelsRef && typeof ModelsRef.triggerSoldierHit === 'function') {
+      ModelsRef.triggerSoldierHit(u.visual, { critical: isCrit, side: hitSide });
+    }
 
     var body = u.body;
     if (body && u.kind === 'soldier') {
@@ -593,6 +629,11 @@ var Enemies = (function () {
       effects.muzzleFlash(muzzle, dir);
     }
     if (enemy.userData.animator) enemy.userData.animator.playAdditive(clip('fire'), 1);
+    if (enemy.userData.visual && ModelsRef && typeof ModelsRef.triggerSoldierFire === 'function') {
+      ModelsRef.triggerSoldierFire(enemy.userData.visual);
+    }
+    enemy.userData.reloadDelay = 0.28;
+    enemy.userData.reloadAnimT = 1.65;
     flashEnemy(enemy);
     if (typeof sfx !== 'undefined' && sfx && typeof sfx.enemyShot === 'function') {
       sfx.enemyShot();
@@ -632,6 +673,10 @@ var Enemies = (function () {
       effects.muzzleFlash(muzzle, { x: 0, y: 0.25, z: 1 }, { big: true });
     }
     if (enemy.userData.animator) enemy.userData.animator.playAdditive(clip('fire'), 1);
+    if (enemy.userData.visual && ModelsRef && typeof ModelsRef.triggerSoldierFire === 'function') {
+      ModelsRef.triggerSoldierFire(enemy.userData.visual);
+    }
+    enemy.userData.rocketAnimT = 0.9;
     flashEnemy(enemy);
     if (typeof sfx !== 'undefined' && sfx) {
       if (typeof sfx.rocketLaunch === 'function') sfx.rocketLaunch();
@@ -653,7 +698,15 @@ var Enemies = (function () {
     if (!enemy || !enemy.userData || enemy.userData.dead) return;
     var u = enemy.userData;
     u.stagger = Math.max(u.stagger || 0, seconds || 1.4);
-    if (u.animator) u.animator.playAdditive(clip('hit'), 1);
+    if (u.animator) {
+      var parryHit = (AnimRef && AnimRef.Clips && AnimRef.Clips.hit)
+        ? AnimRef.Clips.hit(1, true)
+        : clip('hit');
+      u.animator.playAdditive(parryHit, 1);
+    }
+    if (u.visual && ModelsRef && typeof ModelsRef.triggerSoldierHit === 'function') {
+      ModelsRef.triggerSoldierHit(u.visual, { parry: true, critical: true });
+    }
     if (u.body && awayFromPos) {
       var dx = u.body.position.x - awayFromPos.x;
       var dz = u.body.position.z - awayFromPos.z;
@@ -687,6 +740,7 @@ var Enemies = (function () {
     if (effects && typeof effects.muzzleFlash === 'function') {
       effects.muzzleFlash(muzzle, dir, { big: true });
     }
+    if (typeof enemy.userData.triggerRecoil === 'function') enemy.userData.triggerRecoil();
     flashEnemy(enemy);
     if (typeof sfx !== 'undefined' && sfx) {
       if (typeof sfx.cannon === 'function') sfx.cannon();
@@ -735,18 +789,13 @@ var Enemies = (function () {
       tickFlash(enemy, dt);
 
       if (u.kind === 'artillery') {
+        if (typeof u.updateRecoil === 'function') u.updateRecoil(dt);
         u.cooldown -= dt;
         if (u.cooldown <= 0) {
           u.cooldown = ARTILLERY_INTERVAL;
           fireArtillery(enemy, effects);
         }
         continue;
-      }
-
-      if (u.kind === 'soldier' && ModelsRef && typeof ModelsRef.updateSoldierAnimation === 'function') {
-        var animBody = u.body;
-        var animSpeed = animBody ? Math.hypot(animBody.velocity.x, animBody.velocity.z) : 0;
-        ModelsRef.updateSoldierAnimation(u.visual, dt, animSpeed, u.aiState);
       }
 
       var body = u.body;
@@ -762,6 +811,7 @@ var Enemies = (function () {
       var playerChest = { x: playerPos.x, y: playerPos.y + Math.min(0.35, eyeOffset), z: playerPos.z };
       var playerHead = { x: playerPos.x, y: playerPos.y + eyeOffset, z: playerPos.z };
       var eye = { x: pos.x, y: pos.y + ENEMY_MUZZLE_Y, z: pos.z };
+      var aimPitch = Math.atan2(playerHead.y - eye.y, Math.max(1.5, distPlayer));
       var canSeeChest = physicsRef
         ? physicsRef.lineOfSight(eye, playerChest)
         : true;
@@ -771,12 +821,35 @@ var Enemies = (function () {
       var atWall = !u.breached && distWall <= MELEE_RANGE;
       var atPlayer = distPlayer <= MELEE_RANGE && canSeeChest;
 
+      function syncSoldierVisual(moveSpeed) {
+        updateEnemyAnim(enemy, dt, moveSpeed);
+        if (u.kind === 'soldier' && u.visual && ModelsRef && typeof ModelsRef.updateSoldierAnimation === 'function') {
+          var reloadingNow = u.aiState === 'shoot' && u.archetype !== 'rocketeer' && u.archetype !== 'officer' && u.reloadAnimT > 0 && u.reloadDelay <= 0;
+          ModelsRef.updateSoldierAnimation(u.visual, dt, moveSpeed, reloadingNow ? 'reload' : u.aiState, {
+            archetype: u.archetype,
+            kneel: u.kneelShooter,
+            aimPitch: aimPitch,
+            reloading: reloadingNow,
+          });
+        }
+      }
+
+      function triggerMeleeStrike() {
+        if (u.visual && ModelsRef && typeof ModelsRef.triggerSoldierMelee === 'function') {
+          ModelsRef.triggerSoldierMelee(u.visual);
+        }
+        if (u.animator) {
+          var mName = u.archetype === 'officer' ? 'officerMelee' : 'melee';
+          u.animator.play(clip(mName), { fade: 0.06, restart: true });
+        }
+      }
+
       if (u.stagger > 0) {
         u.stagger -= dt;
         u.yaw = angleTowards(u.yaw, Math.atan2(dx, dz) + Math.PI, ENEMY_TURN_RATE * dt);
         enemy.rotation.y = u.yaw;
         body.quaternion.setFromEuler(0, u.yaw, 0);
-        updateEnemyAnim(enemy, dt, 0);
+        syncSoldierVisual(0);
         continue;
       }
 
@@ -798,7 +871,7 @@ var Enemies = (function () {
         u.yaw = Math.PI;
         enemy.rotation.y = u.yaw;
         body.quaternion.setFromEuler(0, u.yaw, 0);
-        updateEnemyAnim(enemy, dt, SPEED);
+        syncSoldierVisual(SPEED);
         if (p >= 1) {
           u.breached = true;
           u.aiState = 'advance';
@@ -816,6 +889,7 @@ var Enemies = (function () {
         u.cooldown -= dt;
         if (u.cooldown <= 0) {
           u.cooldown = MELEE_COOLDOWN;
+          triggerMeleeStrike();
           if (typeof callbacks.onEnemyDamagePlayer === 'function') {
             callbacks.onEnemyDamagePlayer(u.damage || 10, enemy);
           }
@@ -845,6 +919,7 @@ var Enemies = (function () {
         u.cooldown -= dt;
         if (u.cooldown <= 0) {
           u.cooldown = MELEE_COOLDOWN;
+          triggerMeleeStrike();
           if (typeof callbacks.onEnemyReachWall === 'function') {
             callbacks.onEnemyReachWall(enemy);
           } else if (typeof callbacks.onEnemyDamageFort === 'function') {
@@ -908,7 +983,7 @@ var Enemies = (function () {
       body.velocity.z = approach(body.velocity.z, desiredZ, rate);
       enemy.rotation.y = u.yaw;
       body.quaternion.setFromEuler(0, u.yaw, 0);
-      updateEnemyAnim(enemy, dt, Math.hypot(body.velocity.x, body.velocity.z));
+      syncSoldierVisual(Math.hypot(body.velocity.x, body.velocity.z));
     }
   }
 

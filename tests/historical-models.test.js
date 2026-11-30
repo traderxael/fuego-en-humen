@@ -110,12 +110,18 @@ test('buildWorld monta la flota histórica sin luces ni colliders extra', () => 
     'las balsas se mecen');
 });
 
-test('los jingales son props fusionados', () => {
+test('los jingales son props fusionados con pivote de retroceso elástico', () => {
   const Models = runtime();
   const jingal = Models.makeJingal();
   assert.equal(jingal.userData.type, 'jingal');
   assert.equal(jingal.isMesh, true);
   assert.equal(lights(jingal), 0);
+  assert.ok(jingal.userData.barrelPivot, 'expone barrelPivot articulado');
+  jingal.userData.setPitch(0.2, 0.5);
+  jingal.userData.triggerRecoil();
+  assert.ok(jingal.userData.recoilOffset > 0.15, 'retroceso inicial activo');
+  for (let i = 0; i < 20; i++) jingal.userData.updateRecoil(0.05);
+  assert.ok(Math.abs(jingal.userData.recoilOffset) < 0.05, 'retroceso vuelve al reposo');
 });
 
 test('el fuerte monta cuatro jingales en el parapeto', () => {

@@ -15,6 +15,7 @@ var Allies = (function () {
       case 'idle': CLIP[name] = C.idle(); break;
       case 'walk': CLIP[name] = C.walk(1); break;
       case 'aim': CLIP[name] = C.aim(); break;
+      case 'reload': CLIP[name] = typeof C.reload === 'function' ? C.reload() : null; break;
       case 'fire': CLIP[name] = C.fire(); break;
       default: return null;
     }
@@ -30,7 +31,34 @@ var Allies = (function () {
     var logic = (typeof AllyLogic !== 'undefined') ? AllyLogic : null;
     var fort = world && world.fort;
     var list = [];
-    if (!fort || !logic) return { list: list, update: function () {} };
+    if (!fort || !logic) return { list: list, update: function () {}, refreshVisuals: function () { return 0; } };
+
+    function attachGlbToAlly(ally) {
+      if (typeof Models === 'undefined' || !Models) return false;
+      if (typeof Models.hasQingModel !== 'function' || !Models.hasQingModel()) return false;
+      if (typeof Models.makeQingSoldier !== 'function') return false;
+      var data = ally.pivot.userData;
+      if (!data || data.visual) return false;
+      var visual = Models.makeQingSoldier();
+      if (!visual) return false;
+      if (data.rig && data.rig.weapon && typeof Models.attachWeaponToSoldier === 'function') {
+        Models.attachWeaponToSoldier(visual, data.rig.weapon, 'musket');
+      }
+      if (ally.shield) {
+        if (ally.shield.parent) ally.shield.parent.remove(ally.shield);
+        if (typeof Models.attachShieldToSoldier === 'function') {
+          Models.attachShieldToSoldier(visual, ally.shield);
+        } else {
+          visual.add(ally.shield);
+        }
+      }
+      if (data.rig && data.rig.group && data.rig.group.parent) {
+        data.rig.group.parent.remove(data.rig.group);
+      }
+      ally.pivot.add(visual);
+      data.visual = visual;
+      return true;
+    }
 
     for (var i = 0; i < logic.ALLY_DEFS.length; i++) {
       var def = logic.ALLY_DEFS[i];
@@ -42,39 +70,56 @@ var Allies = (function () {
         if (typeof RigAnim !== 'undefined' && RigAnim.Animator) {
           animator = new RigAnim.Animator(rig);
           animator.play(clip('idle'), { fade: 0 });
+          animator.time = Math.random() * 1.6;
         }
         pivot.add(rig.group);
       } else if (typeof Models !== 'undefined' && Models.makeQingSoldier) {
         pivot.add(Models.makeQingSoldier());
       }
       pivot.position.set(def.fortLocal[0], def.fortLocal[1], def.fortLocal[2]);
-      pivot.userData = { ally: true, animState: 'idle', rig: rig, animator: animator };
+      pivot.userData = { ally: true, animState: 'idle', rig: rig, animator: animator, visual: null };
 
+      var shield = null;
       if (def.mobile && typeof Models !== 'undefined' && Models.makeRattanShield) {
-        var shield = Models.makeRattanShield();
+        shield = Models.makeRattanShield();
         shield.position.set(0.3, 1.0, -0.2);
         shield.rotation.y = 0.3;
         pivot.add(shield);
       }
 
       fort.add(pivot);
-      list.push({
+      var allyObj = {
         pivot: pivot,
         def: def,
         mobile: !!def.mobile,
+        shield: shield,
         waypoint: 0,
         nextScanAt: 0,
         nextFireAt: 0,
+        reloadDelay: 0,
+        reloadUntil: 0,
         target: null,
-      });
+      };
+      attachGlbToAlly(allyObj);
+      list.push(allyObj);
+    }
+
+    function refreshVisuals() {
+      var count = 0;
+      for (var i = 0; i < list.length; i++) {
+        if (attachGlbToAlly(list[i])) count++;
+      }
+      return count;
     }
 
     function setAnim(ally, name, fade, speed) {
       var data = ally.pivot.userData;
       if (!data || !data.animator) return;
       if (data.animState !== name) {
+        var c = clip(name);
+        if (!c) return;
         data.animState = name;
-        data.animator.play(clip(name), { fade: fade == null ? 0.2 : fade });
+        data.animator.play(c, { fade: fade == null ? 0.2 : fade, restart: name === 'reload' });
       }
       if (speed != null) data.animator.speed = speed;
     }
@@ -114,7 +159,12 @@ var Allies = (function () {
       sfxCall('enemyShot', from);
       var data = ally.pivot.userData;
       if (data && data.animator) data.animator.playAdditive(clip('fire'), 1);
+      if (data && data.visual && typeof Models !== 'undefined' && typeof Models.triggerSoldierFire === 'function') {
+        Models.triggerSoldierFire(data.visual);
+      }
       ally.nextFireAt = time + logic.FIRE_COOLDOWN;
+      ally.reloadDelay = 0.26;
+      ally.reloadUntil = time + Math.max(0.45, logic.FIRE_COOLDOWN - 0.35);
     }
 
     function patrol(ally, dt) {
@@ -131,7 +181,7 @@ var Allies = (function () {
         dx = point[0] - px;
         dz = point[2] - pz;
         dist = Math.hypot(dx, dz);
-        if (dist < 1e-6) return;
+        if (dist < 1e-6) return 0;
       }
       var step = Math.min(logic.PATROL_SPEED * dt, dist);
       ally.pivot.position.x = px + (dx / dist) * step;
@@ -139,6 +189,7 @@ var Allies = (function () {
       // The qing rig faces -Z, so yaw = atan2(-dx, -dz).
       ally.pivot.rotation.y = Math.atan2(-dx, -dz);
       setAnim(ally, 'walk', 0.25, 1);
+      return logic.PATROL_SPEED;
     }
 
     function update(dt, player, time) {
@@ -161,24 +212,50 @@ var Allies = (function () {
           target = null;
           ally.target = null;
         }
+        var data = ally.pivot.userData;
+        var moveSpeed = 0;
+        var visualState = 'idle';
+        var aimPitch = 0;
+
+        if (ally.reloadDelay > 0) ally.reloadDelay = Math.max(0, ally.reloadDelay - (dt || 0));
+
         if (target) {
-          ally.pivot.rotation.y = Math.atan2(
-            -(target.position.x - position.x),
-            -(target.position.z - position.z)
-          );
-          setAnim(ally, 'aim', 0.2, 1);
-          if (logic.canFire(now, ally.nextFireAt)) fire(ally, eye, target, now);
+          var tdx = target.position.x - position.x;
+          var tdz = target.position.z - position.z;
+          ally.pivot.rotation.y = Math.atan2(-tdx, -tdz);
+          aimPitch = Math.atan2((target.position.y + 0.1) - eye.y, Math.max(1.5, Math.hypot(tdx, tdz)));
+          var reloadingNow = ally.reloadDelay <= 0 && now < ally.reloadUntil && (!!(data && data.visual) || !!clip('reload'));
+          if (reloadingNow) {
+            setAnim(ally, 'reload', 0.18, 1);
+            visualState = 'reload';
+          } else {
+            setAnim(ally, 'aim', 0.2, 1);
+            visualState = 'shoot';
+          }
+          if (logic.canFire(now, ally.nextFireAt)) {
+            fire(ally, eye, target, now);
+            visualState = 'shoot';
+          }
         } else if (ally.mobile) {
-          patrol(ally, dt);
+          moveSpeed = patrol(ally, dt);
+          visualState = moveSpeed > 0.1 ? 'advance' : 'idle';
         } else {
           setAnim(ally, 'idle', 0.3, 1);
+          visualState = 'idle';
         }
-        var data = ally.pivot.userData;
-        if (data && data.animator) data.animator.update(dt);
+        if (data && data.visual && typeof Models !== 'undefined' && typeof Models.updateSoldierAnimation === 'function') {
+          Models.updateSoldierAnimation(data.visual, dt, moveSpeed, visualState, {
+            archetype: 'rifleman',
+            aimPitch: aimPitch,
+            reloading: visualState === 'reload',
+          });
+        } else if (data && data.animator) {
+          data.animator.update(dt);
+        }
       }
     }
 
-    return { list: list, update: update };
+    return { list: list, update: update, refreshVisuals: refreshVisuals };
   }
 
   return { create: create };

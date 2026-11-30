@@ -30,6 +30,35 @@ var RigAnim = (function () {
   var _t2 = new THREE.Vector3();
   var _t3 = new THREE.Vector3();
   var _t4 = new THREE.Vector3();
+  var _t5 = new THREE.Vector3();
+  var _q5 = new THREE.Quaternion();
+  var _q6 = new THREE.Quaternion();
+  var FORWARD = new THREE.Vector3(0, 0, -1);
+
+  function createSpring(value) {
+    return { pos: value || 0, vel: 0 };
+  }
+
+  // Sub-stepped damped harmonic oscillator (unconditionally stable at low FPS).
+  function stepSpring(spring, target, stiffness, damping, dt) {
+    var remain = Math.min(Math.max(dt || 0, 0), 0.1);
+    if (!spring || remain <= 0) return spring ? spring.pos : 0;
+    var k = stiffness != null ? stiffness : 180;
+    var d = damping != null ? damping : 20;
+    var maxStep = 1 / 120;
+    while (remain > 0) {
+      var h = remain > maxStep ? maxStep : remain;
+      var acc = (target - spring.pos) * k - spring.vel * d;
+      spring.vel += acc * h;
+      spring.pos += spring.vel * h;
+      remain -= h;
+    }
+    if (!isFinite(spring.pos) || !isFinite(spring.vel)) {
+      spring.pos = target;
+      spring.vel = 0;
+    }
+    return spring.pos;
+  }
 
   function ensureTmp() {
     // The temporaries are created eagerly, so nothing else is needed here.
@@ -141,20 +170,39 @@ var RigAnim = (function () {
     return pose;
   }
 
+  // Samples an additive delta clip starting from zero translation & identity
+  // rotation so applyAdditive never doubles rest bone offsets or hold poses.
+  function sampleAdditive(clip, time, delta, rig) {
+    for (var i = 0; i < rig.boneNames.length; i++) {
+      var n = rig.boneNames[i];
+      var slot = delta.bones[n];
+      if (!slot) continue;
+      slot.p.set(0, 0, 0);
+      slot.q.copy(IDENTITY);
+    }
+    if (!clip) return delta;
+    var t = clip.duration > 0 ? time % clip.duration : 0;
+    if (clip.loop === false && time > clip.duration) t = clip.duration;
+    if (typeof clip.fn === 'function') clip.fn(t, delta);
+    return delta;
+  }
+
   function applyAdditive(base, delta, weight) {
+    var w = weight != null ? Math.max(0, weight) : 1;
+    var qw = Math.min(1, w);
     for (var name in delta.bones) {
       var slot = base.bones[name];
       if (!slot) continue;
       var d = delta.bones[name];
-      if (weight < 1) {
-        _q3.copy(d.q).slerp(IDENTITY, 1 - weight);
+      if (qw < 1) {
+        _q3.copy(IDENTITY).slerp(d.q, qw);
         slot.q.multiply(_q3);
       } else {
         slot.q.multiply(d.q);
       }
-      slot.p.x += d.p.x * weight;
-      slot.p.y += d.p.y * weight;
-      slot.p.z += d.p.z * weight;
+      slot.p.x += d.p.x * w;
+      slot.p.y += d.p.y * w;
+      slot.p.z += d.p.z * w;
     }
   }
 
@@ -177,9 +225,9 @@ var RigAnim = (function () {
   }
 
   // --- Two bone IK --------------------------------------------------------
-  // Solves the shoulder and elbow so the hand lands on `target`, both given
-  // in the chest's local frame.
-  function solveArm(pose, rig, side, target) {
+  // Solves the shoulder, elbow and wrist so the hand lands on `target`, both
+  // given in the chest's local frame.
+  function solveArm(pose, rig, side, target, weaponDir, gripWeight) {
     var ik = rig.ik;
     if (!ik) return;
     var shoulder = side === 'R' ? ik.shoulderR : ik.shoulderL;
@@ -196,10 +244,11 @@ var RigAnim = (function () {
     }
     var dc = Math.max(Math.abs(L1 - L2) + 0.02, Math.min((L1 + L2) * 0.995, d));
 
-    // The elbow points down and back.
-    if (side === 'R') _v2.set(0.25, -1, 0.6);
-    else _v2.set(-0.25, -1, 0.6);
-    _v2.normalize();
+    // Adaptive elbow pole: flares slightly outward when the hand lifts toward
+    // shoulder height (aiming, reloading, blocking, climbing) so arms never clip the ribcage.
+    var lift = Math.max(0, Math.min(1, (target.y - (shoulder.y - 0.34)) / 0.36));
+    var outX = (side === 'R' ? 1 : -1) * (0.26 + 0.22 * lift);
+    _v2.set(outX, -1 + 0.18 * lift, 0.58 - 0.16 * lift).normalize();
 
     _v3.crossVectors(_v1, _v2);
     if (_v3.lengthSq() < 1e-8) _v3.set(1, 0, 0);
@@ -223,24 +272,38 @@ var RigAnim = (function () {
     setQuat(pose, 'shoulder' + side, IDENTITY);
     setQuat(pose, 'upperArm' + side, _q2);
     setQuat(pose, 'forearm' + side, _q4);
+
+    // Align the wrist subtly toward the weapon axis when gripping the stock/hilt.
+    var gw = gripWeight != null ? Math.max(0, Math.min(1, gripWeight)) : 0;
+    if (weaponDir && gw > 0.01 && pose.bones['hand' + side]) {
+      _q5.setFromUnitVectors(DOWN, weaponDir);
+      _q6.copy(_q3).invert().multiply(_q5);
+      _q5.copy(IDENTITY).slerp(_q6, gw * (side === 'R' ? 0.28 : 0.14));
+      setQuat(pose, 'hand' + side, _q5);
+    } else if (pose.bones['hand' + side]) {
+      setQuat(pose, 'hand' + side, IDENTITY);
+    }
   }
 
-  // Places the hands on the musket (or on their free targets) and solves the
-  // arms. Runs after the pose is blended, so the hands follow the weapon
-  // through every transition.
+  // Places the hands on the weapon (or on their free targets) and solves the
+  // arms. Uses the live weapon bone position (`pose.bones.weapon.p`) so hand
+  // IK always tracks offsets from slashes, reloads, heals and recoil.
   function solveArms(rig, pose) {
     var ik = rig.ik;
     if (!ik) return;
     var wq = pose.bones.weapon ? pose.bones.weapon.q : IDENTITY;
+    var wp = pose.bones.weapon ? pose.bones.weapon.p : ik.weaponRest;
 
-    var grip = _t1.copy(ik.grip).applyQuaternion(wq).add(ik.weaponRest);
-    var barrel = _t2.copy(ik.barrel).applyQuaternion(wq).add(ik.weaponRest);
+    var grip = _t1.copy(ik.grip).applyQuaternion(wq).add(wp);
+    var barrel = _t2.copy(ik.barrel).applyQuaternion(wq).add(wp);
 
     var right = _t3.copy(pose.targets.right).lerp(grip, pose.targets.rightMode);
     var left = _t4.copy(pose.targets.left).lerp(barrel, pose.targets.leftMode);
 
-    solveArm(pose, rig, 'R', right);
-    solveArm(pose, rig, 'L', left);
+    _t5.copy(FORWARD).applyQuaternion(wq).normalize();
+
+    solveArm(pose, rig, 'R', right, _t5, pose.targets.rightMode);
+    solveArm(pose, rig, 'L', left, _t5, pose.targets.leftMode);
   }
 
   function applyPose(rig, pose) {
@@ -323,7 +386,7 @@ var RigAnim = (function () {
     if (this.prevClip && this.fade < 1) {
       sample(this.prevClip, this.prevTime, this.previous, this.rig);
       this.fade = Math.min(1, this.fade + dt / (this.fadeDur || 0.14));
-      blend(this.previous, this.current, this.fade, this.pose);
+      blend(this.previous, this.current, smooth(this.fade), this.pose);
     } else {
       this.fade = 1;
       for (var i = 0; i < this.rig.boneNames.length; i++) {
@@ -345,7 +408,7 @@ var RigAnim = (function () {
       if (this.additiveTime >= this.additive.duration) {
         this.additive = null;
       } else {
-        sample(this.additive, this.additiveTime, this.delta, this.rig);
+        sampleAdditive(this.additive, this.additiveTime, this.delta, this.rig);
         applyAdditive(this.pose, this.delta, this.additiveWeight);
       }
     }
@@ -447,6 +510,7 @@ var RigAnim = (function () {
   };
 
   // Recoil kick, layered additively over whatever the soldier is doing.
+  // Drives the weapon bone + torso so the IK solver pulls both arms back naturally.
   Clips.fire = function () {
     return {
       name: 'fire',
@@ -454,15 +518,15 @@ var RigAnim = (function () {
       loop: false,
       additive: true,
       fn: function (t, pose) {
-        var kick = Math.max(0, 1 - t / 0.1);
-        var settle = Math.max(0, 1 - t / 0.45);
-        addEuler(pose, 'upperArmR', -0.26 * kick, 0, 0);
-        addEuler(pose, 'forearmR', 0.34 * kick, 0, 0);
-        addEuler(pose, 'shoulderR', -0.12 * kick, 0, 0);
-        addEuler(pose, 'chest', -0.1 * kick, 0.05 * kick, 0);
-        addEuler(pose, 'head', 0.14 * kick, 0, 0);
-        addEuler(pose, 'weapon', 0.42 * kick, 0, 0);
-        offsetPos(pose, 'hips', 0, -0.02 * settle, 0);
+        var attack = ramp(t, 0, 0.04);
+        var decay = Math.exp(-9.5 * t);
+        var kick = attack * decay;
+        var settle = Math.sin(t * Math.PI * 3.5) * Math.exp(-7 * t) * 0.25;
+        addEuler(pose, 'chest', -0.14 * kick + 0.04 * settle, 0.08 * kick, 0);
+        addEuler(pose, 'head', 0.16 * kick, -0.04 * kick, 0);
+        addEuler(pose, 'weapon', 0.46 * kick - 0.08 * settle, 0.04 * kick, 0);
+        offsetPos(pose, 'weapon', 0, 0.025 * kick, 0.095 * kick);
+        offsetPos(pose, 'hips', 0, -0.025 * kick, 0.02 * kick);
       },
     };
   };
@@ -531,18 +595,81 @@ var RigAnim = (function () {
     };
   };
 
-  // Flinch when a round lands.
-  Clips.hit = function () {
+  // Directional flinch when a round or parry lands.
+  Clips.hit = function (side, critical) {
+    var dir = side === -1 ? -1 : 1;
+    var scale = critical ? 1.55 : 1.0;
     return {
       name: 'hit',
-      duration: 0.36,
+      duration: critical ? 0.46 : 0.36,
       loop: false,
       additive: true,
       fn: function (t, pose) {
-        var k = Math.max(0, 1 - t / 0.12);
-        addEuler(pose, 'chest', 0.14 * k, 0.1 * k, 0.06 * k);
-        addEuler(pose, 'head', 0.2 * k, -0.12 * k, 0);
-        addEuler(pose, 'weapon', -0.12 * k, 0.05 * k, 0);
+        var snap = ramp(t, 0, 0.05) * Math.exp(-7.5 * t);
+        addEuler(pose, 'chest', -0.18 * scale * snap, dir * 0.16 * scale * snap, dir * 0.08 * snap);
+        addEuler(pose, 'head', -0.32 * scale * snap, -dir * 0.18 * scale * snap, dir * 0.12 * snap);
+        addEuler(pose, 'weapon', 0.24 * scale * snap, dir * 0.18 * scale * snap, dir * 0.14 * snap);
+        offsetPos(pose, 'weapon', dir * 0.04 * snap, 0.03 * snap, 0.05 * snap);
+      },
+    };
+  };
+
+  // Archetype 3rd-person clips: British officer saber stance/slash & rocketeer launch.
+  Clips.officerIdle = function () {
+    return {
+      name: 'officerIdle',
+      duration: 3.4,
+      loop: true,
+      fn: function (t, pose) {
+        var b = Math.sin(t * 1.85);
+        setEuler(pose, 'chest', -0.04 + 0.015 * b, -0.12, 0);
+        setEuler(pose, 'head', 0.02, 0.10 + 0.04 * Math.sin(t * 0.9), 0);
+        setEuler(pose, 'weapon', 0.88 + b * 0.04, -0.22, -0.18);
+        offsetPos(pose, 'weapon', 0.06, 0.12 + b * 0.01, -0.08);
+        setHandMode(pose, 'L', 0);
+        setHand(pose, 'L', -0.20, -0.28, 0.04);
+      },
+    };
+  };
+
+  Clips.officerMelee = function () {
+    return {
+      name: 'officerMelee',
+      duration: 0.68,
+      loop: false,
+      fn: function (t, pose) {
+        var wind = ramp(t, 0, 0.22);
+        var swing = ramp(t, 0.22, 0.40);
+        var back = ramp(t, 0.40, 0.68);
+        var act = 1 - back;
+        var sweep = (swing - 0.35 * wind) * act;
+        setEuler(pose, 'weapon', 0.95 + wind * 0.65 - swing * 1.35 * act, -0.35 + sweep * 1.15, -0.2 + sweep * 0.5);
+        offsetPos(pose, 'weapon', 0.08 - sweep * 0.22, 0.18 - sweep * 0.14, -0.10 - sweep * 0.18);
+        setEuler(pose, 'chest', -0.06 * wind + 0.14 * sweep, -0.22 * wind + 0.32 * sweep, 0);
+        offsetPos(pose, 'hips', 0, 0, -0.10 * sweep);
+        setHandMode(pose, 'L', 0);
+        setHand(pose, 'L', -0.22, -0.24, 0.06);
+      },
+    };
+  };
+
+  Clips.rocketeerFire = function () {
+    return {
+      name: 'rocketeerFire',
+      duration: 0.9,
+      loop: false,
+      fn: function (t, pose) {
+        var lift = ramp(t, 0, 0.28);
+        var hold = ramp(t, 0.28, 0.55);
+        var back = ramp(t, 0.55, 0.9);
+        var act = lift * (1 - back);
+        setEuler(pose, 'chest', -0.16 * act, 0.18 * act, 0);
+        setEuler(pose, 'head', 0.10 * act, -0.12 * act, 0);
+        setEuler(pose, 'weapon', 0.65 + 0.35 * act, 0.45, 0);
+        setHandMode(pose, 'R', 1 - act);
+        if (act > 0) {
+          setHand(pose, 'R', 0.16, 0.22 - 0.05 * hold, 0.16);
+        }
       },
     };
   };
@@ -678,13 +805,165 @@ var RigAnim = (function () {
   Clips.vmFire = function () {
     return {
       name: 'vmFire',
-      duration: 0.35,
+      duration: 0.38,
       loop: false,
       additive: true,
       fn: function (t, pose) {
-        var k = Math.max(0, 1 - t / 0.08);
-        addEuler(pose, 'chest', -0.12 * k, 0.06 * k, 0);
-        addEuler(pose, 'weapon', 0.5 * k, 0, 0);
+        var attack = ramp(t, 0, 0.035);
+        var decay = Math.exp(-10.5 * t);
+        var k = attack * decay;
+        var rebound = Math.sin(t * Math.PI * 5.2) * Math.exp(-9 * t) * 0.16;
+        addEuler(pose, 'chest', -0.10 * k + 0.03 * rebound, 0.05 * k, 0);
+        addEuler(pose, 'weapon', 0.42 * k - 0.10 * rebound, 0.04 * k, -0.04 * k);
+        offsetPos(pose, 'weapon', 0.01 * k, 0.035 * k, 0.12 * k);
+      },
+    };
+  };
+
+  Clips.vmTrabucoFire = function () {
+    return {
+      name: 'vmTrabucoFire',
+      duration: 0.48,
+      loop: false,
+      additive: true,
+      fn: function (t, pose) {
+        var attack = ramp(t, 0, 0.04);
+        var decay = Math.exp(-7.6 * t);
+        var k = attack * decay;
+        var rebound = Math.sin(t * Math.PI * 4.0) * Math.exp(-7 * t) * 0.22;
+        addEuler(pose, 'chest', -0.18 * k + 0.05 * rebound, 0.09 * k, -0.04 * k);
+        addEuler(pose, 'weapon', 0.62 * k - 0.14 * rebound, 0.08 * k, -0.10 * k);
+        offsetPos(pose, 'weapon', 0.025 * k, 0.06 * k, 0.19 * k);
+      },
+    };
+  };
+
+  Clips.vmHolster = function () {
+    return {
+      name: 'vmHolster',
+      duration: 0.11,
+      loop: false,
+      fn: function (t, pose) {
+        var k = ramp(t, 0, 0.11);
+        vmWeapon(pose, 0.12 + 0.65 * k, 0.95 + 0.25 * k, 0.2 + 0.22 * k);
+        offsetPos(pose, 'weapon', 0.04 * k, -0.26 * k, 0.06 * k);
+        addEuler(pose, 'chest', 0.06 * k, 0, 0);
+      },
+    };
+  };
+
+  Clips.vmEquip = function (weaponKey) {
+    var key = weaponKey || 'mosquete';
+    return {
+      name: 'vmEquip',
+      duration: 0.16,
+      loop: false,
+      fn: function (t, pose) {
+        var p = ramp(t, 0, 0.16);
+        var inv = 1 - p;
+        // Tiny authoritative overshoot as the weapon settles into the hands.
+        var settle = Math.sin(p * Math.PI) * 0.035;
+        if (key === 'sable') {
+          vmWeapon(pose, 0.36 - 0.65 * inv + settle, 0.72 + 0.45 * inv, -0.25 - 0.55 * inv);
+          offsetPos(pose, 'weapon', -0.02 + 0.10 * inv, 0.05 - 0.24 * inv + settle * 0.3, -0.05 + 0.08 * inv);
+          setHandMode(pose, 'L', 0);
+          setHand(pose, 'L', -0.16, -0.18, -0.22);
+        } else if (key === 'trabuco') {
+          vmWeapon(pose, 0.14 + 0.52 * inv - settle, 0.88 + 0.18 * inv, 0.16 + 0.22 * inv);
+          offsetPos(pose, 'weapon', 0.01 + 0.04 * inv, 0.01 - 0.24 * inv + settle * 0.25, -0.02 + 0.06 * inv);
+        } else {
+          vmWeapon(pose, 0.12 + 0.48 * inv - settle, 0.95 + 0.22 * inv, 0.2 + 0.16 * inv);
+          offsetPos(pose, 'weapon', 0.03 * inv, -0.22 * inv + settle * 0.25, 0.05 * inv);
+        }
+        addEuler(pose, 'chest', 0.05 * inv, -0.04 * inv, 0);
+      },
+    };
+  };
+
+  Clips.vmReloadPerfect = function () {
+    return {
+      name: 'vmReloadPerfect',
+      duration: 0.26,
+      loop: false,
+      additive: true,
+      fn: function (t, pose) {
+        var snap = Math.sin(ramp(t, 0, 0.12) * Math.PI);
+        var settle = ramp(t, 0.10, 0.26);
+        addEuler(pose, 'weapon', -0.16 * snap + 0.04 * (1 - settle), -0.08 * snap, 0.14 * snap);
+        offsetPos(pose, 'weapon', 0, 0.04 * snap, -0.045 * snap);
+        addEuler(pose, 'chest', -0.035 * snap, 0, 0);
+      },
+    };
+  };
+
+  Clips.vmReloadJam = function () {
+    return {
+      name: 'vmReloadJam',
+      duration: 0.34,
+      loop: false,
+      additive: true,
+      fn: function (t, pose) {
+        var env = ramp(t, 0, 0.04) * (1 - ramp(t, 0.22, 0.34));
+        var shake = Math.sin(t * Math.PI * 16);
+        addEuler(pose, 'weapon', 0.08 * env, 0.14 * shake * env, 0.22 * shake * env);
+        offsetPos(pose, 'weapon', 0.035 * shake * env, -0.02 * env, 0.02 * env);
+        addEuler(pose, 'chest', 0.04 * env, 0.03 * shake * env, 0);
+      },
+    };
+  };
+
+  // Dedicated blunderbuss (Trabuco) reload: lift flared bronze mouth upright,
+  // pour powder, drop handful of heavy lead shot, tap stock to seat, cock lock.
+  Clips.vmTrabucoReload = function () {
+    return {
+      name: 'vmTrabucoReload',
+      duration: 2.0,
+      loop: false,
+      fn: function (t, pose) {
+        var lift = ramp(t, 0.0, 0.26);
+        var pour = ramp(t, 0.30, 0.80);
+        var shot = ramp(t, 0.82, 1.28);
+        var tap = Math.sin(ramp(t, 1.32, 1.62) * Math.PI);
+        var back = ramp(t, 1.64, 2.0);
+        var act = lift * (1 - back);
+
+        vmWeapon(
+          pose,
+          0.14 + 0.62 * act - 0.12 * tap,
+          0.88 - 0.36 * act,
+          0.16 + 0.22 * act + 0.08 * tap
+        );
+        offsetPos(
+          pose,
+          'weapon',
+          0.01 - 0.06 * act,
+          0.01 - 0.07 * act + 0.055 * tap,
+          -0.02 + 0.06 * act
+        );
+        addEuler(pose, 'chest', -0.04 * act + 0.03 * tap, 0.05 * act, 0);
+
+        var rFree = ramp(t, 0.14, 0.32) * (1 - ramp(t, 1.58, 1.88));
+        setHandMode(pose, 'R', 1 - rFree);
+        if (rFree > 0) {
+          var ik = pose.rig.ik;
+          var rx = ik.pouch.x, ry = ik.pouch.y, rz = ik.pouch.z;
+          if (t < 0.80) {
+            rx = ik.pouch.x + (-0.04 - ik.pouch.x) * pour;
+            ry = ik.pouch.y + (0.14 - ik.pouch.y) * pour;
+            rz = ik.pouch.z + (-0.34 - ik.pouch.z) * pour;
+          } else if (t < 1.32) {
+            var dip = Math.sin(shot * Math.PI);
+            rx = -0.04 + 0.05 * dip;
+            ry = 0.14 - 0.10 * dip;
+            rz = -0.34 + 0.06 * dip;
+          } else {
+            var kCock = ramp(t, 1.32, 1.58);
+            rx = -0.04 + (0.08 - (-0.04)) * kCock;
+            ry = 0.14 + (-0.04 - 0.14) * kCock;
+            rz = -0.34 + (-0.18 - (-0.34)) * kCock;
+          }
+          setHand(pose, 'R', rx, ry, rz);
+        }
       },
     };
   };
@@ -797,13 +1076,16 @@ var RigAnim = (function () {
   Clips.vmSprint = function () {
     return {
       name: 'vmSprint',
-      duration: 1.0,
+      duration: 0.72,
       loop: true,
       fn: function (t, pose) {
-        var s = Math.sin(t * Math.PI * 2);
-        vmWeapon(pose, 0.55, 0.6, 0.15);
-        addEuler(pose, 'chest', 0.05, 0, 0);
-        offsetPos(pose, 'chest', 0, s * 0.02, 0);
+        var p = (t / 0.72) * Math.PI * 2;
+        var s = Math.sin(p);
+        var c = Math.cos(p * 2);
+        vmWeapon(pose, 0.52 + c * 0.04, 0.62 + s * 0.08, 0.18 - s * 0.06);
+        offsetPos(pose, 'weapon', s * 0.025, c * 0.015 - 0.03, 0.02);
+        addEuler(pose, 'chest', 0.06 + c * 0.015, s * 0.03, 0);
+        offsetPos(pose, 'chest', s * 0.012, c * 0.018, 0);
       },
     };
   };
@@ -832,7 +1114,8 @@ var RigAnim = (function () {
       loop: true,
       fn: function (t, pose) {
         var b = Math.sin(t * 1.8);
-        vmWeapon(pose, 0.36 + b * 0.02, 0.72, -0.25 + b * 0.01);
+        var b2 = Math.sin(t * 0.9 + 0.5);
+        vmWeapon(pose, 0.36 + b * 0.02, 0.72 + b2 * 0.018, -0.25 + b * 0.012);
         offsetPos(pose, 'weapon', -0.02, 0.05 + b * 0.008, -0.05);
         addEuler(pose, 'chest', 0.02 * b, -0.04, 0);
         setHandMode(pose, 'L', 0);
@@ -841,26 +1124,79 @@ var RigAnim = (function () {
     };
   };
 
-  Clips.vmSabreSlash = function (side) {
-    var dir = side === -1 ? -1 : 1;
+  Clips.vmSabreSprint = function () {
+    return {
+      name: 'vmSabreSprint',
+      duration: 0.68,
+      loop: true,
+      fn: function (t, pose) {
+        var p = (t / 0.68) * Math.PI * 2;
+        var s = Math.sin(p);
+        var c = Math.cos(p * 2);
+        vmWeapon(pose, 0.08 + c * 0.04, 0.98 + s * 0.12, -0.58 + s * 0.08);
+        offsetPos(pose, 'weapon', 0.05 + s * 0.02, -0.07 + c * 0.018, -0.02);
+        addEuler(pose, 'chest', 0.08, -0.08 + s * 0.05, 0);
+        setHandMode(pose, 'L', 0);
+        setHand(pose, 'L', -0.18, -0.16 + s * 0.03, -0.24);
+      },
+    };
+  };
+
+  // 3-step Qing saber combo:
+  //   0 (default): diagonal downward cleave (top-right -> bottom-left)
+  //   1 (or -1):   rising backhand slash (bottom-left -> top-right)
+  //   2:           authoritative forward lunge thrust & horizontal follow-through
+  Clips.vmSabreSlash = function (stepOrSide) {
+    var step = stepOrSide === 2 ? 2 : (stepOrSide === -1 || stepOrSide === 1 ? 1 : 0);
+    var dur = step === 2 ? 0.44 : 0.38;
     return {
       name: 'vmSabreSlash',
-      duration: 0.38,
+      duration: dur,
       loop: false,
       fn: function (t, pose) {
-        var wind = ramp(t, 0, 0.11);
-        var swing = ramp(t, 0.11, 0.24);
-        var recover = ramp(t, 0.24, 0.38);
-        var active = 1 - recover;
-        var sweep = (swing - 0.35 * wind) * active;
-        vmWeapon(
-          pose,
-          0.36 + wind * 0.45 - swing * 0.95 * active,
-          0.72 - dir * 0.55 * wind + dir * 1.35 * sweep,
-          -0.25 + dir * 0.65 * sweep
-        );
-        offsetPos(pose, 'weapon', -0.02 - dir * 0.14 * sweep, 0.05 - 0.08 * sweep, -0.08 - 0.12 * sweep);
-        addEuler(pose, 'chest', -0.08 * sweep, dir * 0.14 * sweep, 0);
+        if (step === 2) {
+          var wind = ramp(t, 0, 0.12);
+          var lunge = ramp(t, 0.12, 0.26);
+          var rec = ramp(t, 0.26, dur);
+          var act = 1 - rec;
+          var drive = lunge * act;
+          vmWeapon(
+            pose,
+            0.36 - 0.18 * wind - 0.38 * drive,
+            0.72 - 0.45 * wind * (1 - lunge) + 0.15 * drive - 0.65 * drive * drive,
+            -0.25 + 1.15 * drive
+          );
+          offsetPos(pose, 'weapon', -0.02 + 0.06 * wind - 0.18 * drive, 0.05 + 0.04 * wind - 0.05 * drive, -0.05 + 0.08 * wind - 0.28 * drive);
+          addEuler(pose, 'chest', -0.10 * drive, 0.16 * drive, -0.04 * drive);
+        } else if (step === 1) {
+          var w1 = ramp(t, 0, 0.10);
+          var s1 = ramp(t, 0.10, 0.23);
+          var r1 = ramp(t, 0.23, dur);
+          var a1 = 1 - r1;
+          var sw1 = (s1 - 0.38 * w1) * a1;
+          vmWeapon(
+            pose,
+            0.36 - 0.35 * w1 + 0.72 * sw1,
+            0.72 + 0.68 * w1 - 1.48 * sw1,
+            -0.25 - 0.85 * sw1
+          );
+          offsetPos(pose, 'weapon', -0.02 - 0.12 * w1 + 0.20 * sw1, 0.05 - 0.12 * w1 + 0.14 * sw1, -0.05 - 0.14 * sw1);
+          addEuler(pose, 'chest', 0.05 * sw1, -0.16 * sw1, 0);
+        } else {
+          var w0 = ramp(t, 0, 0.11);
+          var s0 = ramp(t, 0.11, 0.24);
+          var r0 = ramp(t, 0.24, dur);
+          var a0 = 1 - r0;
+          var sw0 = (s0 - 0.35 * w0) * a0;
+          vmWeapon(
+            pose,
+            0.36 + w0 * 0.52 - s0 * 1.05 * a0,
+            0.72 - 0.58 * w0 + 1.42 * sw0,
+            -0.25 + 0.78 * sw0
+          );
+          offsetPos(pose, 'weapon', -0.02 + 0.06 * w0 - 0.18 * sw0, 0.05 + 0.10 * w0 - 0.14 * sw0, -0.08 - 0.14 * sw0);
+          addEuler(pose, 'chest', -0.09 * sw0, 0.15 * sw0, 0);
+        }
         setHandMode(pose, 'L', 0);
         setHand(pose, 'L', -0.16, -0.18, -0.22);
       },
@@ -883,16 +1219,33 @@ var RigAnim = (function () {
     };
   };
 
-  Clips.vmParryRiposte = function () {
+  Clips.vmSabreBlockHit = function () {
     return {
-      name: 'vmParryRiposte',
-      duration: 0.32,
+      name: 'vmSabreBlockHit',
+      duration: 0.24,
       loop: false,
       additive: true,
       fn: function (t, pose) {
-        var k = Math.max(0, 1 - t / 0.14);
-        addEuler(pose, 'weapon', -0.35 * k, 0.45 * k, -0.25 * k);
-        addEuler(pose, 'chest', -0.06 * k, -0.12 * k, 0);
+        var k = ramp(t, 0, 0.03) * Math.exp(-14 * t);
+        var vib = Math.sin(t * Math.PI * 22) * Math.exp(-12 * t) * 0.05;
+        addEuler(pose, 'weapon', 0.22 * k, -0.18 * k + vib, -0.24 * k);
+        offsetPos(pose, 'weapon', 0.03 * k, -0.035 * k, 0.075 * k);
+        addEuler(pose, 'chest', 0.08 * k, 0.06 * k, 0);
+      },
+    };
+  };
+
+  Clips.vmParryRiposte = function () {
+    return {
+      name: 'vmParryRiposte',
+      duration: 0.34,
+      loop: false,
+      additive: true,
+      fn: function (t, pose) {
+        var k = ramp(t, 0, 0.035) * Math.exp(-9.5 * t);
+        addEuler(pose, 'weapon', -0.42 * k, 0.56 * k, -0.34 * k);
+        offsetPos(pose, 'weapon', 0.06 * k, 0.05 * k, -0.09 * k);
+        addEuler(pose, 'chest', -0.08 * k, -0.16 * k, 0);
       },
     };
   };
@@ -907,6 +1260,23 @@ var RigAnim = (function () {
         vmWeapon(pose, 0.14 + b * 0.012, 0.88, 0.16);
         offsetPos(pose, 'weapon', 0.01, 0.01, -0.02);
         addEuler(pose, 'chest', b * 0.012, 0, 0);
+      },
+    };
+  };
+
+  Clips.vmTrabucoSprint = function () {
+    return {
+      name: 'vmTrabucoSprint',
+      duration: 0.76,
+      loop: true,
+      fn: function (t, pose) {
+        var p = (t / 0.76) * Math.PI * 2;
+        var s = Math.sin(p);
+        var c = Math.cos(p * 2);
+        vmWeapon(pose, 0.42 + c * 0.04, 0.72 + s * 0.07, 0.24 - s * 0.05);
+        offsetPos(pose, 'weapon', 0.01 + s * 0.02, -0.04 + c * 0.016, 0.02);
+        addEuler(pose, 'chest', 0.06 + c * 0.015, s * 0.035, 0);
+        offsetPos(pose, 'chest', s * 0.01, c * 0.016, 0);
       },
     };
   };
@@ -950,6 +1320,8 @@ var RigAnim = (function () {
   };
 
   return {
+    createSpring: createSpring,
+    stepSpring: stepSpring,
     createPose: createPose,
     resetPose: resetPose,
     setEuler: setEuler,
@@ -959,6 +1331,7 @@ var RigAnim = (function () {
     setHand: setHand,
     setHandMode: setHandMode,
     sample: sample,
+    sampleAdditive: sampleAdditive,
     blend: blend,
     applyPose: applyPose,
     applyAdditive: applyAdditive,
