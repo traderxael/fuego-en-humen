@@ -16,8 +16,20 @@ var Screens = (function () {
       briefing: document.getElementById('briefing-screen'),
       pauseOverlay: document.getElementById('pause-overlay'),
       defeatCause: document.getElementById('defeat-cause'),
+      menuRecord: document.getElementById('menu-record'),
+      menuRecordValue: document.getElementById('menu-record-value'),
+      victoryRecordBadge: document.getElementById('victory-record-badge'),
       statWaves: document.getElementById('stat-waves'),
       statScore: document.getElementById('stat-score'),
+      statKills: document.getElementById('stat-kills'),
+      statHeadshots: document.getElementById('stat-headshots'),
+      statAccuracy: document.getElementById('stat-accuracy'),
+      statBestStreak: document.getElementById('stat-best-streak'),
+      statParries: document.getElementById('stat-parries'),
+      defeatScore: document.getElementById('defeat-score'),
+      defeatKills: document.getElementById('defeat-kills'),
+      defeatHeadshots: document.getElementById('defeat-headshots'),
+      defeatRecord: document.getElementById('defeat-record'),
       toast: document.getElementById('intro-toast'),
       btnRetry: document.getElementById('btn-retry'),
       briefKicker: document.getElementById('brief-kicker'),
@@ -111,15 +123,34 @@ var Screens = (function () {
     setVisible(e.briefing, false);
   }
 
-  // stats: { wavesRepelled, wavesTotal, score } — only what state actually
-  // holds; kills are not tracked as a counter, so they are not shown.
+  function setBestRecord(best) {
+    var e = cache();
+    if (!e || !e.menuRecord || !e.menuRecordValue) return;
+    var val = Math.max(0, Math.floor(best || 0));
+    e.menuRecordValue.textContent = String(val);
+    if (val > 0) e.menuRecord.classList.remove('hidden');
+    else e.menuRecord.classList.add('hidden');
+  }
+
   function showVictory(stats) {
     var e = cache();
     if (!e) return;
     stats = stats || {};
     hideAll();
-    if (e.statWaves) e.statWaves.textContent = String(stats.wavesRepelled != null ? stats.wavesRepelled : 3);
+    if (e.statWaves) e.statWaves.textContent = String(stats.wavesRepelled != null ? stats.wavesRepelled : 10);
     if (e.statScore) e.statScore.textContent = String(stats.score != null ? stats.score : 0);
+    if (e.statKills) e.statKills.textContent = String(stats.kills != null ? stats.kills : 0);
+    if (e.statHeadshots) e.statHeadshots.textContent = String(stats.headshots != null ? stats.headshots : 0);
+    if (e.statAccuracy) {
+      var acc = stats.shots > 0 ? Math.min(100, Math.round((stats.hits / stats.shots) * 100)) : 0;
+      e.statAccuracy.textContent = acc + '%';
+    }
+    if (e.statBestStreak) e.statBestStreak.textContent = '×' + (stats.bestStreak != null ? Number(stats.bestStreak).toFixed(2).replace(/\.00$/, '') : '1');
+    if (e.statParries) e.statParries.textContent = String(stats.parries != null ? stats.parries : 0);
+    if (e.victoryRecordBadge) {
+      if (stats.isNewRecord) e.victoryRecordBadge.classList.remove('hidden');
+      else e.victoryRecordBadge.classList.add('hidden');
+    }
     if (e.victoryTitle) {
       e.victoryTitle.innerHTML = 'Resististe hasta el último.<br />Humen cayó: el parte de 1841 no dice otra cosa.';
     }
@@ -134,9 +165,10 @@ var Screens = (function () {
   }
 
   // cause: 'soldier' | 'fort' (anything else falls back to a line naming both).
-  function showDefeat(cause) {
+  function showDefeat(cause, stats) {
     var e = cache();
     if (!e) return;
+    stats = stats || {};
     hideAll();
     var checkpoint = null;
     if (typeof CheckpointLogic !== 'undefined' && typeof window !== 'undefined') {
@@ -145,6 +177,10 @@ var Screens = (function () {
     if (e.btnRetry) {
       e.btnRetry.textContent = checkpoint ? 'Reintentar fase ' + checkpoint.wave : 'Reintentar';
     }
+    if (e.defeatScore) e.defeatScore.textContent = String(stats.score != null ? stats.score : 0);
+    if (e.defeatKills) e.defeatKills.textContent = String(stats.kills != null ? stats.kills : 0);
+    if (e.defeatHeadshots) e.defeatHeadshots.textContent = String(stats.headshots != null ? stats.headshots : 0);
+    if (e.defeatRecord) e.defeatRecord.textContent = String(stats.bestScore != null ? stats.bestScore : 0);
     if (e.defeatCause) {
       e.defeatCause.textContent = cause === 'soldier'
         ? 'Has caído defendiendo la muralla.'
@@ -174,6 +210,7 @@ var Screens = (function () {
     hideBriefing: hideBriefing,
     showVictory: showVictory,
     showDefeat: showDefeat,
+    setBestRecord: setBestRecord,
     detectDefeatCause: detectDefeatCause,
     showIntroToast: showIntroToast,
   };

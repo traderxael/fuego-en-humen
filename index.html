@@ -1,160 +1,277 @@
 <!DOCTYPE html>
 <html lang="es">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Fuego en Humen</title>
-    <meta name="description" content="FPS de navegador: defiende los fuertes de Humen (1841). Mosquete, sable, 3 oleadas. Música: Al otro lado del río." />
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ctext y='24' font-size='24'%3E%F0%9F%94%A5%3C/text%3E%3C/svg%3E" />
-    <link rel="stylesheet" href="css/style.css" />
-  </head>
-  <body>
-    <canvas id="game-canvas"></canvas>
 
-    <!-- HUD: visible only while playing / paused -->
-    <div id="hud" class="hidden">
-      <div class="hud-corner hud-top-left">
-        <div class="hud-label">Salud</div>
-        <div class="bar"><div id="hud-health-bar" class="bar-fill bar-health"></div></div>
-        <span id="hud-health" class="hud-note">HP 100</span>
-        <span id="hud-medkit" class="hud-note hud-medkit">Botiquín [H] ×2</span>
-        <div id="hud-objective" class="hud-objective">Repele el desembarco</div>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Fuego en Humen</title>
+  <meta name="description"
+    content="FPS de navegador: defiende los fuertes de Humen (1841). Mosquete, sable, 3 oleadas. Música: Al otro lado del río." />
+  <link rel="icon"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ctext y='24' font-size='24'%3E%F0%9F%94%A5%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+
+<body>
+  <canvas id="game-canvas"></canvas>
+
+  <!-- HUD: visible only while playing / paused -->
+  <div id="hud" class="hidden">
+    <div class="hud-corner hud-top-left">
+      <div class="hud-label">Salud</div>
+      <div class="bar">
+        <div id="hud-health-bar" class="bar-fill bar-health"></div>
       </div>
-      <div class="hud-top-center"><span id="hud-wave">Fase 1/10</span></div>
-      <div class="hud-corner hud-top-right">
-        <div class="hud-label">Fuerte</div>
-        <div class="bar"><div id="hud-fort-bar" class="bar-fill bar-fort"></div></div>
-        <span id="hud-fort" class="hud-note">Fuerte 100</span>
+      <span id="hud-health" class="hud-note">HP 100</span>
+      <span id="hud-medkit" class="hud-note hud-medkit">Botiquín [H] ×2</span>
+      <div id="hud-objective" class="hud-objective">Repele el desembarco</div>
+    </div>
+    <div class="hud-top-center">
+      <div id="hud-compass" aria-hidden="true">
+        <div id="hud-compass-track">O · NO · N · NE · E · SE · S · SO · O</div>
+        <div id="hud-compass-markers"></div>
       </div>
-      <div class="hud-bottom-right"><span id="hud-ammo">Mosquete 1 / 1</span><span id="hud-score" class="hud-note" style="margin-top:6px;display:block">Puntuación 0</span><span id="hud-streak" class="hud-note" style="margin-top:2px;display:block;opacity:.85">Racha ×1</span><span id="hud-mission" class="hud-note" style="margin-top:2px;display:block;opacity:.85">Humen, 1841</span></div>
-      <div id="hud-signal" class="hud-signal hidden"></div>
-      <div id="crosshair"><div class="ch-ring"></div><div class="ch-dot"></div></div>
-      <div id="hit-marker"></div>
-      <div id="cannon-hint" class="hidden">E — Fuego de cañón</div>
-      <div id="damage-vignette"></div>
-      <div id="heal-vignette"></div>
-      <div id="radio-line" class="hidden"><span class="radio-speaker"></span><span class="radio-text"></span></div>
-      <div id="beat-card" class="hidden">
-        <div class="beat-tag"></div>
-        <div class="beat-text"></div>
-        <div class="beat-source"></div>
+      <span id="hud-wave">Fase 1/10</span>
+      <span id="hud-enemies" class="hud-enemies">Enemigos: —</span>
+    </div>
+    <div class="hud-corner hud-top-right">
+      <div class="hud-label">Fuerte</div>
+      <div class="bar">
+        <div id="hud-fort-bar" class="bar-fill bar-fort"></div>
+      </div>
+      <span id="hud-fort" class="hud-note">Fuerte 100</span>
+    </div>
+    <div class="hud-bottom-right">
+      <span id="hud-ammo">Mosquete 1 / 1</span>
+      <span id="hud-stance" class="hud-note" style="margin-top:3px;display:block">1 Mosquete · 2 Sable · 3
+        Trabuco</span>
+      <span id="hud-score" class="hud-note" style="margin-top:6px;display:block">Puntuación 0</span>
+      <span id="hud-streak" class="hud-note" style="margin-top:2px;display:block;opacity:.85">Racha ×1</span>
+      <span id="hud-mission" class="hud-note" style="margin-top:2px;display:block;opacity:.85">Humen, 1841</span>
+    </div>
+    <div id="hud-signal" class="hud-signal hidden"></div>
+    <div id="crosshair">
+      <div class="ch-ring"></div>
+      <div class="ch-dot"></div>
+    </div>
+    <div id="reload-bar" class="hidden" aria-hidden="true">
+      <div class="reload-track">
+        <div class="reload-zone"></div>
+        <div id="reload-cursor" class="reload-cursor"></div>
+      </div>
+      <span class="reload-hint">[R] Recarga activa</span>
+    </div>
+    <div id="hud-badge" class="hidden"></div>
+    <div id="hit-marker"></div>
+    <div id="damage-arc" class="hidden" aria-hidden="true"></div>
+    <div id="cannon-hint" class="hidden">E — Fuego de cañón</div>
+    <div id="damage-vignette"></div>
+    <div id="heal-vignette"></div>
+    <div id="radio-line" class="hidden"><span class="radio-speaker"></span><span class="radio-text"></span></div>
+    <div id="beat-card" class="hidden">
+      <div class="beat-tag"></div>
+      <div class="beat-text"></div>
+      <div class="beat-source"></div>
+    </div>
+  </div>
+
+  <!-- Cinematics: letterbox, historical cards, progress bar and subtitles -->
+  <div id="cinematic" aria-hidden="true">
+    <div class="cine-bar cine-top"></div>
+    <div class="cine-bar cine-bottom">
+      <div id="cine-hud">
+        <span id="cine-step">Plano 1 / 4</span>
+        <div id="cine-progress">
+          <div id="cine-progress-fill"></div>
+        </div>
+        <span id="cine-skip-hint">Clic / Espacio: siguiente plano · Esc: saltar</span>
       </div>
     </div>
+    <div id="cine-caption" class="hidden">
+      <div class="cine-caption-tag"></div>
+      <div class="cine-caption-text"></div>
+      <div class="cine-caption-source"></div>
+    </div>
+    <div id="cine-subtitle" class="hidden"><span class="cine-speaker"></span><span class="cine-line"></span></div>
+  </div>
 
-    <!-- Cinematics: letterbox, historical cards, progress bar and subtitles -->
-    <div id="cinematic" aria-hidden="true">
-      <div class="cine-bar cine-top"></div>
-      <div class="cine-bar cine-bottom">
-        <div id="cine-hud">
-          <span id="cine-step">Plano 1 / 4</span>
-          <div id="cine-progress"><div id="cine-progress-fill"></div></div>
-          <span id="cine-skip-hint">Clic / Espacio: siguiente plano · Esc: saltar</span>
+  <div id="intro-toast">Humen, 1841 — Los británicos desembarcan. ¡A las murallas!</div>
+
+  <div id="pause-overlay">
+    <div class="pause-inner">
+      En pausa<span>Clic para continuar</span>
+      <button id="btn-settings-pause" type="button" class="btn-secondary">⚙ Ajustes</button>
+    </div>
+  </div>
+
+  <!-- Main menu -->
+  <div id="menu-screen" class="screen">
+    <div class="menu-inner">
+      <div class="menu-kicker">Humen · Anunghoy · 1841</div>
+      <h1 class="menu-title">Fuego<br />en Humen</h1>
+      <div class="menu-rule"></div>
+      <p class="menu-sub">Primera Guerra del Opio. Lin Zexu ha ordenado destruir el cargamento de opio
+        británico.<br />Como represalia, la flota inglesa regresa para castigar al Imperio.<br />Tú eres un soldado qing
+        en los fuertes. Que no caiga la muralla.</p>
+      <div id="menu-record" class="menu-record hidden">Récord personal: <strong id="menu-record-value">0</strong> pts
+      </div>
+      <button id="btn-play" class="btn-primary">Jugar</button>
+      <button id="btn-settings-menu" type="button" class="btn-primary btn-voice">⚙ Ajustes</button>
+      <button id="btn-music" class="btn-primary btn-music" title="Activar / silenciar la música (tecla M)">♪ Música: Al
+        otro lado del río</button>
+      <button id="btn-voice" class="btn-primary btn-voice" title="Activar / silenciar la voz del narrador (tecla V)">🎙️
+        Voz: Maestro Xu</button>
+      <div class="controls-grid" aria-label="Controles">
+        <span><b>WASD</b> Moverse</span><span><b>Ratón</b> Mirar</span><span><b>Clic Izq.</b> Disparar /
+          Tajo</span><span><b>Clic Der.</b> Apuntar / Bloquear</span>
+        <span><b>1/2/3</b> Mosquete / Sable / Trabuco</span><span><b>R</b> Recargar (activa)</span><span><b>C/Ctrl</b>
+          Agacharse</span><span><b>E</b> Cañón / Jingal / Puesto</span>
+        <span><b>H</b> Botiquín</span><span><b>G</b> Señal</span><span><b>M</b> Música</span><span><b>V</b>
+          Voz</span><span><b>Shift</b> Correr</span><span><b>Esc</b> Pausa</span>
+      </div>
+      <div class="menu-credits">Un homenaje a los defensores de Humen · Three.js · Música: "Al otro lado del río"
+        (assets/audio/al_otro_lado_del_rio.mp3)</div>
+    </div>
+  </div>
+
+  <!-- Settings Modal -->
+  <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="modal-card">
+      <div class="hud-label">Configuración</div>
+      <h2 id="settings-title" class="modal-title">Ajustes de batalla</h2>
+      <div class="setting-row">
+        <label for="set-sensitivity">Sensibilidad del ratón <span id="val-sensitivity">1.0×</span></label>
+        <input id="set-sensitivity" type="range" min="0.3" max="2.5" step="0.1" value="1.0" />
+      </div>
+      <div class="setting-row">
+        <label for="set-fov">Campo de visión (FOV) <span id="val-fov">75°</span></label>
+        <input id="set-fov" type="range" min="60" max="100" step="1" value="75" />
+      </div>
+      <div class="setting-row">
+        <label for="set-music">Volumen de música <span id="val-music">32%</span></label>
+        <input id="set-music" type="range" min="0" max="100" step="2" value="32" />
+      </div>
+      <div class="setting-row">
+        <label for="set-sfx">Volumen de efectos <span id="val-sfx">50%</span></label>
+        <input id="set-sfx" type="range" min="0" max="100" step="2" value="50" />
+      </div>
+      <div class="setting-row setting-inline">
+        <label for="set-voice">Narrador (Maestro Xu)</label>
+        <input id="set-voice" type="checkbox" checked />
+      </div>
+      <div class="setting-row setting-inline">
+        <label for="set-quality">Calidad gráfica</label>
+        <select id="set-quality">
+          <option value="high">Alta (sombras + clima)</option>
+          <option value="medium">Media</option>
+          <option value="low">Baja (máx. FPS)</option>
+        </select>
+      </div>
+      <div class="modal-actions">
+        <button id="btn-settings-close" type="button" class="btn-primary">Guardar y cerrar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Briefing: the historical frame before the mission -->
+  <div id="briefing-screen" class="screen hidden">
+    <div class="brief-inner">
+      <div class="brief-kicker" id="brief-kicker">Primera Guerra del Opio</div>
+      <h2 class="brief-title" id="brief-title">Los fuertes de Humen</h2>
+      <div class="brief-meta">
+        <span id="brief-date"></span><span id="brief-place"></span><span id="brief-unit"></span>
+      </div>
+      <div class="brief-body" id="brief-body"></div>
+      <div class="brief-facts" id="brief-facts"></div>
+      <div class="cine-reel" aria-label="Cinemáticas históricas 3D (Blender)">
+        <span class="cine-reel-label">Cinemáticas históricas 3D (Blender)</span>
+        <div class="cine-reel-buttons">
+          <button type="button" class="cine-reel-btn" data-cine="humen-1839">1839 · Quema del opio</button>
+          <button type="button" class="cine-reel-btn" data-cine="humen-squadron">23 feb · Escuadra y Nemesis</button>
+          <button type="button" class="cine-reel-btn" data-cine="humen-assault">26 feb · Asalto y Guan Tianpei</button>
+          <button type="button" class="cine-reel-btn" data-cine="humen-fall">Tarde · Campana de Humen</button>
         </div>
       </div>
-      <div id="cine-caption" class="hidden">
-        <div class="cine-caption-tag"></div>
-        <div class="cine-caption-text"></div>
-        <div class="cine-caption-source"></div>
-      </div>
-      <div id="cine-subtitle" class="hidden"><span class="cine-speaker"></span><span class="cine-line"></span></div>
+      <button id="btn-deploy" class="btn-primary">Desplegar en la muralla</button>
+      <button id="btn-back" class="btn-link">Volver</button>
     </div>
+  </div>
 
-    <div id="intro-toast">Humen, 1841 — Los británicos desembarcan. ¡A las murallas!</div>
-
-    <div id="pause-overlay"><div class="pause-inner">En pausa<span>Clic para continuar</span></div></div>
-
-    <!-- Main menu -->
-    <div id="menu-screen" class="screen">
-      <div class="menu-inner">
-        <div class="menu-kicker">Humen · Anunghoy · 1841</div>
-        <h1 class="menu-title">Fuego<br />en Humen</h1>
-        <div class="menu-rule"></div>
-        <p class="menu-sub">Primera Guerra del Opio. Lin Zexu ha ordenado destruir el cargamento de opio británico.<br />Como represalia, la flota inglesa regresa para castigar al Imperio.<br />Tú eres un soldado qing en los fuertes. Que no caiga la muralla.</p>
-        <button id="btn-play" class="btn-primary">Jugar</button>
-        <button id="btn-music" class="btn-primary btn-music" title="Activar / silenciar la música (tecla M)">♪ Música: Al otro lado del río</button>
-        <button id="btn-voice" class="btn-primary btn-voice" title="Activar / silenciar la voz del narrador (tecla V)">🎙️ Voz: Maestro Xu</button>
-        <div class="controls-grid" aria-label="Controles">
-          <span><b>WASD</b> Moverse</span><span><b>Ratón</b> Mirar</span><span><b>Clic</b> Disparar / Apuntar</span>
-          <span><b>1/2</b> Arma</span><span><b>R</b> Recargar</span><span><b>H</b> Botiquín</span><span><b>E</b> Cañón / Puesto</span><span><b>M</b> Música</span><span><b>V</b> Voz</span><span><b>Shift</b> Correr</span><span><b>Esc</b> Pausa</span>
+  <!-- Victory -->
+  <div id="victory-screen" class="screen hidden">
+    <div class="screen-inner">
+      <div class="screen-kicker">Victoria</div>
+      <h1 class="screen-title screen-title-victory">Resististe hasta el último.<br />Humen cayó: el parte de 1841 no
+        dice otra cosa.</h1>
+      <div id="victory-record-badge" class="record-badge hidden">¡Nuevo récord personal!</div>
+      <div class="stats-row">
+        <div class="stat"><span id="stat-waves" class="stat-value">10</span><span class="stat-label">Fases
+            repelidas</span></div>
+        <div class="stat"><span id="stat-score" class="stat-value">0</span><span class="stat-label">Puntuación</span>
         </div>
-        <div class="menu-credits">Un homenaje a los defensores de Humen · Three.js · Música: "Al otro lado del río" (assets/audio/al_otro_lado_del_rio.mp3)</div>
-      </div>
-    </div>
-
-    <!-- Briefing: the historical frame before the mission -->
-    <div id="briefing-screen" class="screen hidden">
-      <div class="brief-inner">
-        <div class="brief-kicker" id="brief-kicker">Primera Guerra del Opio</div>
-        <h2 class="brief-title" id="brief-title">Los fuertes de Humen</h2>
-        <div class="brief-meta">
-          <span id="brief-date"></span><span id="brief-place"></span><span id="brief-unit"></span>
+        <div class="stat"><span id="stat-kills" class="stat-value">0</span><span class="stat-label">Bajas</span></div>
+        <div class="stat"><span id="stat-headshots" class="stat-value">0</span><span class="stat-label">Cabeza</span>
         </div>
-        <div class="brief-body" id="brief-body"></div>
-        <div class="brief-facts" id="brief-facts"></div>
-        <div class="cine-reel" aria-label="Cinemáticas históricas 3D (Blender)">
-          <span class="cine-reel-label">Cinemáticas históricas 3D (Blender)</span>
-          <div class="cine-reel-buttons">
-            <button type="button" class="cine-reel-btn" data-cine="humen-1839">1839 · Quema del opio</button>
-            <button type="button" class="cine-reel-btn" data-cine="humen-squadron">23 feb · Escuadra y Nemesis</button>
-            <button type="button" class="cine-reel-btn" data-cine="humen-assault">26 feb · Asalto y Guan Tianpei</button>
-            <button type="button" class="cine-reel-btn" data-cine="humen-fall">Tarde · Campana de Humen</button>
-          </div>
+        <div class="stat"><span id="stat-accuracy" class="stat-value">0%</span><span class="stat-label">Precisión</span>
         </div>
-        <button id="btn-deploy" class="btn-primary">Desplegar en la muralla</button>
-        <button id="btn-back" class="btn-link">Volver</button>
-      </div>
-    </div>
-
-    <!-- Victory -->
-    <div id="victory-screen" class="screen hidden">
-      <div class="screen-inner">
-        <div class="screen-kicker">Victoria</div>
-        <h1 class="screen-title screen-title-victory">Resististe hasta el último.<br />Humen cayó: el parte de 1841 no dice otra cosa.</h1>
-        <div class="stats-row">
-          <div class="stat"><span id="stat-waves" class="stat-value">10</span><span class="stat-label">Fases repelidas</span></div>
-          <div class="stat"><span id="stat-score" class="stat-value">0</span><span class="stat-label">Puntuación</span></div>
+        <div class="stat"><span id="stat-best-streak" class="stat-value">×1</span><span class="stat-label">Mejor
+            racha</span></div>
+        <div class="stat"><span id="stat-parries" class="stat-value">0</span><span class="stat-label">Desvíos</span>
         </div>
-        <button id="btn-again" class="btn-primary">Jugar otra vez</button>
       </div>
+      <button id="btn-again" class="btn-primary">Jugar otra vez</button>
     </div>
+  </div>
 
-    <!-- Defeat -->
-    <div id="defeat-screen" class="screen hidden">
-      <div class="screen-inner">
-        <div class="screen-kicker screen-kicker-defeat">Derrota</div>
-        <h1 class="screen-title screen-title-defeat">Derrota</h1>
-        <p id="defeat-cause" class="screen-cause">Has caído defendiendo la muralla.</p>
-        <button id="btn-retry" class="btn-primary btn-primary-defeat">Reintentar</button>
+  <!-- Defeat -->
+  <div id="defeat-screen" class="screen hidden">
+    <div class="screen-inner">
+      <div class="screen-kicker screen-kicker-defeat">Derrota</div>
+      <h1 class="screen-title screen-title-defeat">Derrota</h1>
+      <p id="defeat-cause" class="screen-cause">Has caído defendiendo la muralla.</p>
+      <div id="defeat-stats" class="stats-row stats-row-compact">
+        <div class="stat"><span id="defeat-score" class="stat-value">0</span><span class="stat-label">Puntos</span>
+        </div>
+        <div class="stat"><span id="defeat-kills" class="stat-value">0</span><span class="stat-label">Bajas</span></div>
+        <div class="stat"><span id="defeat-headshots" class="stat-value">0</span><span class="stat-label">Cabeza</span>
+        </div>
+        <div class="stat"><span id="defeat-record" class="stat-value">0</span><span class="stat-label">Récord</span>
+        </div>
       </div>
+      <button id="btn-retry" class="btn-primary btn-primary-defeat">Reintentar</button>
     </div>
+  </div>
 
-    <script src="vendor/three.min.js"></script>
-    <script src="vendor/GLTFLoader.js"></script>
-    <script src="vendor/SkeletonUtils.js"></script>
-    <script src="vendor/cannon-es.min.js"></script>
-    <script src="js/logic/config.js"></script>
-    <script src="js/logic/state.js"></script>
-    <script src="js/logic/checkpoint.js"></script>
-    <script src="js/logic/combat.js"></script>
-    <script src="js/logic/physics.js"></script>
-    <script src="js/logic/ally.js"></script>
-    <script src="js/rig/humanoid.js"></script>
-    <script src="js/rig/anim.js"></script>
-    <script src="js/story/campaign.js"></script>
-    <script src="js/story/scenes.js"></script>
-    <script src="js/story/cinematics.js"></script>
-    <script src="js/hud.js"></script>
-    <script src="js/screens.js"></script>
-    <script src="js/dialogues.js"></script>
-    <script src="js/voice.js"></script>
-    <script src="js/models.js"></script>
-    <script src="js/world.js"></script>
-    <script src="js/audio.js"></script>
-    <script src="js/effects.js"></script>
-    <script src="js/physics.js"></script>
-    <script src="js/player.js"></script>
-    <script src="js/enemies.js"></script>
-    <script src="js/allies.js"></script>
-    <script src="js/main.js"></script>
-  </body>
+  <script src="vendor/three.min.js"></script>
+  <script src="vendor/GLTFLoader.js"></script>
+  <script src="vendor/SkeletonUtils.js"></script>
+  <script src="vendor/cannon-es.min.js"></script>
+  <script src="js/logic/config.js"></script>
+  <script src="js/logic/state.js"></script>
+  <script src="js/logic/checkpoint.js"></script>
+  <script src="js/logic/records.js"></script>
+  <script src="js/logic/settings.js"></script>
+  <script src="js/logic/combat.js"></script>
+  <script src="js/logic/physics.js"></script>
+  <script src="js/logic/ally.js"></script>
+  <script src="js/rig/humanoid.js"></script>
+  <script src="js/rig/anim.js"></script>
+  <script src="js/story/campaign.js"></script>
+  <script src="js/story/scenes.js"></script>
+  <script src="js/story/cinematics.js"></script>
+  <script src="js/hud.js"></script>
+  <script src="js/screens.js"></script>
+  <script src="js/dialogues.js"></script>
+  <script src="js/voice.js"></script>
+  <script src="js/models.js"></script>
+  <script src="js/world.js"></script>
+  <script src="js/audio.js"></script>
+  <script src="js/effects.js"></script>
+  <script src="js/physics.js"></script>
+  <script src="js/player.js"></script>
+  <script src="js/enemies.js"></script>
+  <script src="js/allies.js"></script>
+  <script src="js/main.js"></script>
+</body>
+
 </html>

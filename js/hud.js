@@ -7,7 +7,7 @@
 
 var HUD = (function () {
   var els = null;
-  var last = { hp: null, fort: null, wave: null, ammo: null, score: null, mission: null, objective: null, streak: null, medkit: null };
+  var last = { hp: null, fort: null, wave: null, ammo: null, stance: null, enemies: null, score: null, mission: null, objective: null, streak: null, medkit: null };
   var MAX_HP = (typeof PLAYER_HP !== 'undefined') ? PLAYER_HP : 100;
   var MAX_FORT = (typeof FORT_INTEGRITY !== 'undefined') ? FORT_INTEGRITY : 100;
 
@@ -21,8 +21,16 @@ var HUD = (function () {
       fortBar: document.getElementById('hud-fort-bar'),
       fortText: document.getElementById('hud-fort'),
       waveText: document.getElementById('hud-wave'),
+      enemiesText: document.getElementById('hud-enemies'),
+      compassTrack: document.getElementById('hud-compass-track'),
+      compassMarkers: document.getElementById('hud-compass-markers'),
       ammoText: document.getElementById('hud-ammo'),
+      stanceText: document.getElementById('hud-stance'),
+      reloadBar: document.getElementById('reload-bar'),
+      reloadCursor: document.getElementById('reload-cursor'),
+      hudBadge: document.getElementById('hud-badge'),
       hitMarker: document.getElementById('hit-marker'),
+      damageArc: document.getElementById('damage-arc'),
       cannonHint: document.getElementById('cannon-hint'),
       damage: document.getElementById('damage-vignette'),
       healVignette: document.getElementById('heal-vignette'),
@@ -90,17 +98,25 @@ var HUD = (function () {
     var weapon = state.weapon || 'mosquete';
     var def = (typeof WEAPONS !== 'undefined') ? WEAPONS[weapon] : null;
     var isMelee = def ? def.type === 'melee' : weapon === 'sable';
+    var weaponLabel = weapon === 'trabuco' ? 'Trabuco' : 'Mosquete';
     var reloading = !isMelee && (state.reloading === true || (state.reloadingUntil || 0) > (state.time || 0));
-    var ammoKey = isMelee ? 'melee' : (reloading ? 'reload' : 'ammo:' + state.ammo + '/' + state.clipSize);
+    var ammoKey = isMelee ? 'melee' : (reloading ? 'reload:' + weapon : 'ammo:' + weapon + ':' + state.ammo + '/' + state.clipSize);
     if (ammoKey !== last.ammo) {
       last.ammo = ammoKey;
       if (e.ammoText) {
         e.ammoText.textContent = isMelee
-          ? 'Sable · 1/2'
+          ? 'Sable · 2/3'
           : reloading
-            ? 'Recargando…'
-            : 'Mosquete ' + state.ammo + ' / ' + state.clipSize;
+            ? 'Recargando ' + weaponLabel.toLowerCase() + '…'
+            : weaponLabel + ' ' + state.ammo + ' / ' + state.clipSize;
       }
+    }
+
+    var stanceStr = state.blocking ? 'En guardia · Sable'
+      : (state.crouching ? 'Agachado · Cobertura' : '1 Mosquete · 2 Sable · 3 Trabuco');
+    if (stanceStr !== last.stance) {
+      last.stance = stanceStr;
+      if (e.stanceText) e.stanceText.textContent = stanceStr;
     }
 
     var score = (typeof state.score === 'number') ? state.score : 0;
@@ -117,7 +133,7 @@ var HUD = (function () {
         e.medkitText.textContent = healing ? 'Vendando herida…' : 'Botiquín [H] ×' + medkits;
       }
     }
-    try { if (e.hudEl) { var low = hp > 0 && hp / MAX_HP <= 0.3; e.hudEl.classList.toggle('hud-low-hp', low); } } catch (err) {}
+    try { if (e.hudEl) { var low = hp > 0 && hp / MAX_HP <= 0.3; e.hudEl.classList.toggle('hud-low-hp', low); } } catch (err) { }
   }
 
   function show() {
@@ -130,14 +146,100 @@ var HUD = (function () {
     if (e && e.root) e.root.classList.add('hidden');
   }
 
-  // Brief white flash at the crosshair when an enemy is hit.
-  function flashHit() {
+  // Brief white (or golden critical) flash at the crosshair when an enemy is hit.
+  function flashHit(critical) {
     var e = cache();
     var el = e && e.hitMarker;
     if (!el) return;
     el.classList.remove('hit-flash');
+    el.classList.toggle('hit-critical', !!critical);
     void el.offsetWidth; // restart the CSS animation
     el.classList.add('hit-flash');
+  }
+
+  var calloutTimer = 0;
+  function showCallout(text, kind) {
+    var e = cache();
+    var el = e && e.hudBadge;
+    if (!el || !text) return;
+    el.textContent = text;
+    el.className = kind === 'parry' ? 'badge-parry' : (kind === 'jam' ? 'badge-jam' : '');
+    el.classList.remove('hidden');
+    calloutTimer = 1.1;
+  }
+
+  var damageArcTimer = 0;
+  function showDamageDirection(relAngleRad) {
+    var e = cache();
+    var el = e && e.damageArc;
+    if (!el || !Number.isFinite(relAngleRad)) return;
+    var deg = (relAngleRad * 180) / Math.PI;
+    el.style.transform = 'rotate(' + deg.toFixed(1) + 'deg)';
+    el.classList.remove('hidden');
+    el.classList.add('arc-active');
+    damageArcTimer = 0.7;
+  }
+
+  function setEnemiesRemaining(count) {
+    var e = cache();
+    var el = e && e.enemiesText;
+    if (!el) return;
+    var n = Math.max(0, count || 0);
+    if (n === last.enemies) return;
+    last.enemies = n;
+    el.textContent = n === 1 ? 'Enemigos: 1 restante' : 'Enemigos: ' + n + ' restantes';
+  }
+
+  function updateReloadBar(active, progress, stateName) {
+    var e = cache();
+    var bar = e && e.reloadBar;
+    var cur = e && e.reloadCursor;
+    if (!bar || !cur) return;
+    if (!active) {
+      bar.classList.add('hidden');
+      bar.classList.remove('reload-jammed');
+      return;
+    }
+    bar.classList.remove('hidden');
+    bar.classList.toggle('reload-jammed', stateName === 'jammed');
+    var pct = Math.max(0, Math.min(1, progress || 0)) * 100;
+    cur.style.left = pct.toFixed(1) + '%';
+  }
+
+  function updateCompass(yaw, enemies, playerPos) {
+    var e = cache();
+    if (!e || !e.compassTrack || !e.compassMarkers) return;
+    var normYaw = yaw || 0;
+    while (normYaw > Math.PI) normYaw -= Math.PI * 2;
+    while (normYaw < -Math.PI) normYaw += Math.PI * 2;
+    // yaw 0 = North (-Z). Positive yaw turns left (toward West).
+    var pxOffset = (normYaw / Math.PI) * 110;
+    e.compassTrack.style.transform = 'translateX(calc(-50% + ' + pxOffset.toFixed(1) + 'px))';
+
+    if (!enemies || !playerPos) {
+      e.compassMarkers.innerHTML = '';
+      return;
+    }
+    var html = '';
+    for (var i = 0; i < enemies.length; i++) {
+      var en = enemies[i];
+      if (!en || !en.userData || en.userData.dead) continue;
+      var isPriority = en.userData.kind === 'artillery' || en.userData.archetype === 'officer' || en.userData.archetype === 'rocketeer';
+      if (!isPriority) continue;
+      var pos = en.userData.body ? en.userData.body.position : en.position;
+      if (!pos) continue;
+      var dx = pos.x - playerPos.x;
+      var dz = pos.z - playerPos.z;
+      var bearing = Math.atan2(-dx, -dz); // 0 = -Z (North), +PI/2 = West (-X)
+      var rel = bearing - normYaw;
+      while (rel > Math.PI) rel -= Math.PI * 2;
+      while (rel < -Math.PI) rel += Math.PI * 2;
+      if (Math.abs(rel) > 1.25) continue;
+      var leftPct = 50 - (rel / 1.25) * 46;
+      var cls = en.userData.archetype === 'officer' ? 'compass-marker marker-officer' : 'compass-marker';
+      html += '<span class="' + cls + '" style="left:' + leftPct.toFixed(1) + '%"></span>';
+    }
+    e.compassMarkers.innerHTML = html;
   }
 
   // Red vignette when the player takes damage.
@@ -267,6 +369,23 @@ var HUD = (function () {
         if (e2 && e2.beatCard) e2.beatCard.classList.add('hidden');
       }
     }
+    if (calloutTimer > 0) {
+      calloutTimer -= dt;
+      if (calloutTimer <= 0) {
+        var e3 = cache();
+        if (e3 && e3.hudBadge) e3.hudBadge.classList.add('hidden');
+      }
+    }
+    if (damageArcTimer > 0) {
+      damageArcTimer -= dt;
+      if (damageArcTimer <= 0) {
+        var e4 = cache();
+        if (e4 && e4.damageArc) {
+          e4.damageArc.classList.remove('arc-active');
+          e4.damageArc.classList.add('hidden');
+        }
+      }
+    }
   }
 
   return {
@@ -274,6 +393,11 @@ var HUD = (function () {
     show: show,
     hide: hide,
     flashHit: flashHit,
+    showCallout: showCallout,
+    showDamageDirection: showDamageDirection,
+    setEnemiesRemaining: setEnemiesRemaining,
+    updateReloadBar: updateReloadBar,
+    updateCompass: updateCompass,
     flashDamage: flashDamage,
     flashHeal: flashHeal,
     setCannonHint: setCannonHint,

@@ -43,6 +43,7 @@
   // Projectiles (physics) call with (enemy, damage, point, dir, kind);
   // the player's melee calls with (enemy, damage, weaponKey, dir, point).
   // Both end in Enemies.applyHit, which owns hp, flash, stagger and knockback.
+  let lastShotgunHitSfxAt = 0;
   function handleEnemyHit(enemy, damage, third, fourth, fifth) {
     let dir;
     let point;
@@ -59,8 +60,21 @@
     if (!Enemies.applyHit(enemy, damage, dir, point, kind)) return;
     // Allied fire kills on its own: no crosshair marker, no hit tick, no score.
     if (kind === 'ally') return;
-    HUD.flashHit();
-    if (kind !== 'cannon') sfxCall('hit');
+    var isCrit = !!(enemy && enemy.userData && enemy.userData.lastHitCritical);
+    var nowMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    var isShotgun = kind === 'shotgun';
+    if (!isShotgun || (nowMs - lastShotgunHitSfxAt) > 55) {
+      lastShotgunHitSfxAt = nowMs;
+      if (state.stats) state.stats.hits = (state.stats.hits || 0) + 1;
+      if (kind !== 'cannon') sfxCall(isCrit ? 'headshot' : 'hit');
+    } else if (isCrit) {
+      sfxCall('headshot');
+    }
+    if (isCrit) {
+      if (state.stats) state.stats.headshots = (state.stats.headshots || 0) + 1;
+      HUD.showCallout('¡CRÍTICO!', 'crit');
+    }
+    HUD.flashHit(isCrit);
   }
 
   const allies = (typeof Allies !== 'undefined' && Allies)
@@ -82,6 +96,10 @@
     },
     onMedkitRestock: function () {
       HUD.showRadio('Puesto médico', 'Vendas y medicina herbal reabastecidas (×3).', 4);
+    },
+    onActiveReload: function (outcome) {
+      if (outcome === 'perfect') HUD.showCallout('¡RECARGA PERFECTA!', 'reload');
+      else if (outcome === 'jam') HUD.showCallout('¡ATASCO!', 'jam');
     },
     canStart: function () { return missionStarted; },
   });
@@ -309,7 +327,7 @@
         if (spoken || (shot && shot.voiceKey)) narrate(spoken, shot ? shot.voiceKey : null);
       },
       onEnd: function () {
-        try { if (typeof Voice !== 'undefined' && Voice && typeof Voice.stop === 'function') Voice.stop(); } catch (e) {}
+        try { if (typeof Voice !== 'undefined' && Voice && typeof Voice.stop === 'function') Voice.stop(); } catch (e) { }
         setWorldVisible(true);
         setViewmodelVisible(true);
         if (opts.onEnd) opts.onEnd();
@@ -524,6 +542,106 @@
   syncMusicButton();
   syncVoiceButton();
 
+  // --- Persistent settings & personal best record -------------------------
+  var userSettings = (typeof Settings !== 'undefined' && Settings.load)
+    ? Settings.load()
+    : { sensitivity: 1.0, fov: 75, musicVolume: 0.32, sfxVolume: 0.5, voiceEnabled: true, quality: 'high' };
+
+  function applyUserSettings(cfg) {
+    if (!cfg) return;
+    userSettings = cfg;
+    if (player && typeof player.applySettings === 'function') player.applySettings(cfg);
+    if (typeof sfx !== 'undefined' && sfx) {
+      if (typeof sfx.setMusicVolume === 'function') sfx.setMusicVolume(cfg.musicVolume);
+      if (typeof sfx.setSfxVolume === 'function') sfx.setSfxVolume(cfg.sfxVolume);
+    }
+    if (typeof Voice !== 'undefined' && Voice && typeof Voice.setEnabled === 'function') {
+      Voice.setEnabled(cfg.voiceEnabled);
+      syncVoiceButton();
+    }
+    if (effects && typeof effects.setQuality === 'function') effects.setQuality(cfg.quality);
+    if (renderer) {
+      var pr = cfg.quality === 'low' ? 1 : (cfg.quality === 'medium' ? Math.min(window.devicePixelRatio || 1, 1.5) : Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setPixelRatio(pr);
+      renderer.shadowMap.enabled = cfg.quality !== 'low';
+    }
+  }
+  applyUserSettings(userSettings);
+
+  var bestRecordScore = (typeof Records !== 'undefined' && Records.load) ? Records.load() : 0;
+  if (typeof Screens !== 'undefined' && typeof Screens.setBestRecord === 'function') {
+    Screens.setBestRecord(bestRecordScore);
+  }
+
+  var settingsModal = document.getElementById('settings-modal');
+  var setSensEl = document.getElementById('set-sensitivity');
+  var setFovEl = document.getElementById('set-fov');
+  var setMusicEl = document.getElementById('set-music');
+  var setSfxEl = document.getElementById('set-sfx');
+  var setVoiceEl = document.getElementById('set-voice');
+  var setQualEl = document.getElementById('set-quality');
+  var valSensEl = document.getElementById('val-sensitivity');
+  var valFovEl = document.getElementById('val-fov');
+  var valMusicEl = document.getElementById('val-music');
+  var valSfxEl = document.getElementById('val-sfx');
+
+  function syncSettingsUI(cfg) {
+    if (setSensEl) setSensEl.value = String(cfg.sensitivity);
+    if (valSensEl) valSensEl.textContent = Number(cfg.sensitivity).toFixed(1) + '×';
+    if (setFovEl) setFovEl.value = String(cfg.fov);
+    if (valFovEl) valFovEl.textContent = String(cfg.fov) + '°';
+    if (setMusicEl) setMusicEl.value = String(Math.round(cfg.musicVolume * 100));
+    if (valMusicEl) valMusicEl.textContent = Math.round(cfg.musicVolume * 100) + '%';
+    if (setSfxEl) setSfxEl.value = String(Math.round(cfg.sfxVolume * 100));
+    if (valSfxEl) valSfxEl.textContent = Math.round(cfg.sfxVolume * 100) + '%';
+    if (setVoiceEl) setVoiceEl.checked = !!cfg.voiceEnabled;
+    if (setQualEl) setQualEl.value = cfg.quality || 'high';
+  }
+  function readSettingsUI() {
+    var raw = {
+      sensitivity: setSensEl ? Number(setSensEl.value) : 1.0,
+      fov: setFovEl ? Number(setFovEl.value) : 75,
+      musicVolume: setMusicEl ? Number(setMusicEl.value) / 100 : 0.32,
+      sfxVolume: setSfxEl ? Number(setSfxEl.value) / 100 : 0.5,
+      voiceEnabled: setVoiceEl ? !!setVoiceEl.checked : true,
+      quality: setQualEl ? setQualEl.value : 'high',
+    };
+    return (typeof Settings !== 'undefined' && Settings.save) ? Settings.save(raw) : raw;
+  }
+  function openSettingsModal(ev) {
+    if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+    syncSettingsUI(userSettings);
+    if (settingsModal) settingsModal.classList.remove('hidden');
+  }
+  function closeSettingsModal(ev) {
+    if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+    var saved = readSettingsUI();
+    applyUserSettings(saved);
+    if (settingsModal) settingsModal.classList.add('hidden');
+  }
+  var btnSettingsMenu = document.getElementById('btn-settings-menu');
+  var btnSettingsPause = document.getElementById('btn-settings-pause');
+  var btnSettingsClose = document.getElementById('btn-settings-close');
+  if (btnSettingsMenu) btnSettingsMenu.addEventListener('click', openSettingsModal);
+  if (btnSettingsPause) btnSettingsPause.addEventListener('click', openSettingsModal);
+  if (btnSettingsClose) btnSettingsClose.addEventListener('click', closeSettingsModal);
+  if (settingsModal) {
+    settingsModal.addEventListener('click', function (ev) { ev.stopPropagation(); });
+    [setSensEl, setFovEl, setMusicEl, setSfxEl, setVoiceEl, setQualEl].forEach(function (el) {
+      if (!el) return;
+      el.addEventListener('input', function () {
+        var next = readSettingsUI();
+        syncSettingsUI(next);
+        applyUserSettings(next);
+      });
+      el.addEventListener('change', function () {
+        var next = readSettingsUI();
+        syncSettingsUI(next);
+        applyUserSettings(next);
+      });
+    });
+  }
+
   // Handle clicks and keys during cinematics: advance shots, confirm at end, or Esc to skip.
   function handleCinematicKey(ev) {
     if (typeof Cinematics === 'undefined' || !Cinematics.isActive()) return;
@@ -576,6 +694,39 @@
       'assets/models/guan-tianpei-rigged.glb'
     );
   }
+  if (typeof Models.loadHeroModels === 'function') {
+    Models.loadHeroModels(
+      'assets/models/trabuco-qing.glb',
+      'assets/models/cannon-bronze-humen.glb',
+      function () {
+        if (world && Array.isArray(world.cannons) && typeof Models.upgradeCannonVisual === 'function') {
+          for (var ci = 0; ci < world.cannons.length; ci++) Models.upgradeCannonVisual(world.cannons[ci]);
+        }
+        if (player && typeof player.setTrabucoModel === 'function' && typeof Models.makeTrabuco === 'function') {
+          var trabucoMesh = Models.makeTrabuco();
+          if (trabucoMesh && trabucoMesh.userData && trabucoMesh.userData.glb) {
+            player.setTrabucoModel(trabucoMesh);
+          }
+        }
+      }
+    );
+  }
+
+  function showDamageArcFrom(sourcePos) {
+    if (!sourcePos || !player || !player.body) return;
+    var pb = player.body.position;
+    var dx = sourcePos.x - pb.x;
+    var dz = sourcePos.z - pb.z;
+    if (Math.hypot(dx, dz) < 0.05) return;
+    var yaw = player.camera ? player.camera.rotation.y : 0;
+    var fx = -Math.sin(yaw);
+    var fz = -Math.cos(yaw);
+    var rx = Math.cos(yaw);
+    var rz = -Math.sin(yaw);
+    var fwdDot = fx * dx + fz * dz;
+    var rightDot = rx * dx + rz * dz;
+    HUD.showDamageDirection(Math.atan2(rightDot, fwdDot));
+  }
 
   // Both damage-to-fort channels end in this one path.
   const fortDamaged = function (dmg) {
@@ -588,11 +739,25 @@
 
   const enemyCallbacks = {
     effects: effects,
-    onEnemyDamagePlayer: function (dmg) {
-      playerDamaged(dmg);
+    onEnemyDamagePlayer: function (dmg, attacker) {
+      var def = (player && typeof player.resolveIncomingMelee === 'function')
+        ? player.resolveIncomingMelee(dmg)
+        : { damage: dmg, parried: false, blocked: false };
+      if (attacker) {
+        var apos = attacker.userData && attacker.userData.body ? attacker.userData.body.position : attacker.position;
+        showDamageArcFrom(apos);
+      }
+      if (def.parried) {
+        if (attacker && typeof Enemies.staggerEnemy === 'function') {
+          Enemies.staggerEnemy(attacker, 1.6, player.body.position);
+        }
+        HUD.showCallout('¡DESVÍO!', 'parry');
+        return;
+      }
+      playerDamaged(def.damage);
       HUD.flashDamage();
-      if (effects) effects.addShake(0.18);
-      sfxCall('hit');
+      if (effects) effects.addShake(def.blocked ? 0.08 : 0.18);
+      if (!def.blocked) sfxCall('hit');
     },
     onEnemyDamageFort: fortDamaged,
     onEnemyReachWall: function (enemy) {
@@ -606,6 +771,10 @@
         const base = u.kind === 'artillery' ? (SCORE_CFG.artillery || 250) : (u.score || SCORE_CFG.rifleman || 100);
         const gained = addScore(base);
         bumpStreak();
+        if (state.stats) {
+          state.stats.kills = (state.stats.kills || 0) + 1;
+          state.stats.bestStreak = Math.max(state.stats.bestStreak || 1, streak);
+        }
         refreshSignalPrompt();
         HUD.showRadio('Parte de bajas', '+' + gained + ' puntos (x' + streak.toFixed(2) + ')', 3);
       }
@@ -627,10 +796,11 @@
   // the fort only when they land inside its footprint (see GamePhysics).
   const physicsCtx = {
     onEnemyHit: handleEnemyHit,
-    onPlayerHit: function (damage, point, kind) {
+    onPlayerHit: function (damage, point, kind, origin) {
       playerDamaged(damage);
       HUD.flashDamage();
-      if (effects) effects.addShake(kind === 'cannon' ? 0.55 : 0.14);
+      showDamageArcFrom(origin || point);
+      if (effects) effects.addShake(kind === 'cannon' || kind === 'rocket' ? 0.55 : 0.14);
       sfxCall('hit');
     },
     onWorldImpact: function () { /* visuals are owned by js/effects.js */ },
@@ -642,6 +812,31 @@
       if (effects) effects.addShake(0.3);
     },
   };
+
+  function buildEndStats() {
+    var s = state.stats || {};
+    var score = state.score || 0;
+    var merged = (typeof Records !== 'undefined' && Records.mergeRecord)
+      ? Records.mergeRecord(bestRecordScore, score)
+      : { best: Math.max(bestRecordScore, score), isNew: score > bestRecordScore };
+    bestRecordScore = merged.best;
+    if (typeof Records !== 'undefined' && Records.save) Records.save(bestRecordScore);
+    if (typeof Screens !== 'undefined' && typeof Screens.setBestRecord === 'function') {
+      Screens.setBestRecord(bestRecordScore);
+    }
+    return {
+      wavesRepelled: WAVES.length,
+      score: score,
+      kills: s.kills || 0,
+      headshots: s.headshots || 0,
+      shots: s.shots || 0,
+      hits: s.hits || 0,
+      bestStreak: s.bestStreak || 1,
+      parries: s.parries || 0,
+      bestScore: bestRecordScore,
+      isNewRecord: merged.isNew,
+    };
+  }
 
   let lastPhase = state.phase;
   function onPhaseChanged(now) {
@@ -656,12 +851,13 @@
       hidePauseOverlay();
       exitPointerLockSafe();
       sfxCall('victory');
+      var victoryStats = buildEndStats();
       // The honest ending: the fort falls on 26 February 1841.
       playCinematic('humen-fall', {
         waitForInput: true,
         continueText: 'Pulsa para cerrar el parte',
         onEnd: function () {
-          Screens.showVictory({ wavesRepelled: WAVES.length, score: state.score || 0 });
+          Screens.showVictory(victoryStats);
           narrateEnd('victory');
         },
       });
@@ -673,7 +869,7 @@
       exitPointerLockSafe();
       sfxCall('defeat');
       var cause = Screens.detectDefeatCause(state);
-      Screens.showDefeat(cause);
+      Screens.showDefeat(cause, buildEndStats());
       narrateEnd(cause);
     }
   }
@@ -748,6 +944,28 @@
 
       decayStreak(dt);
       HUD.tickTimers(dt);
+      HUD.setEnemiesRemaining(Enemies.pendingSpawns() + enemies.length);
+      HUD.updateCompass(player.camera ? player.camera.rotation.y : 0, enemies, player.body ? player.body.position : null);
+      HUD.updateReloadBar(player.isReloading(), player.getReloadProgress(), state.activeReloadState);
+      if (world && typeof world.setFortDamageState === 'function') {
+        world.setFortDamageState(state.fortIntegrity);
+      }
+      if (effects && world) {
+        if (typeof effects.fireColumn === 'function') {
+          if (world.fireRafts) {
+            for (var fri = 0; fri < world.fireRafts.length; fri++) {
+              effects.fireColumn(world.fireRafts[fri].mesh.position, dt);
+            }
+          }
+          if (typeof world.getDamageSmokePoints === 'function') {
+            var smokePts = world.getDamageSmokePoints();
+            for (var spi = 0; spi < smokePts.length; spi++) effects.fireColumn(smokePts[spi], dt);
+          }
+        }
+        if (typeof effects.weatherTick === 'function' && typeof world.getAtmosphere === 'function') {
+          effects.weatherTick(dt, camera.position, world.getAtmosphere());
+        }
+      }
     } else {
       // Menu/paused: the world is frozen, but the camera still follows the
       // settled body so the menu shows the fort from eye height.
