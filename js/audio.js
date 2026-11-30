@@ -56,6 +56,14 @@ var sfx = (function () {
   }
   function stopMusic() { try { if (bgMusic) bgMusic.pause(); } catch (e) { } }
   function setMusicVolume(v) { try { var n = Number(v); if (!Number.isFinite(n)) return; MUSIC_LEVEL = Math.max(0, Math.min(1, n)); syncMusicVol(); } catch (e) { } }
+  function setSfxVolume(v) {
+    try {
+      var n = Number(v);
+      if (!Number.isFinite(n)) return;
+      MASTER_LEVEL = Math.max(0, Math.min(1, n));
+      if (master && master.gain) master.gain.value = MASTER_LEVEL;
+    } catch (e) { }
+  }
   function isMuted() { return !!musicMuted; }
   function toggleMusic() { musicMuted = !musicMuted; try { if (typeof localStorage !== 'undefined') localStorage.setItem('fuego-music-muted', musicMuted ? '1' : '0'); } catch (e) { } if (!bgMusic) return musicMuted ? null : music(); try { if (musicMuted) bgMusic.pause(); else { syncMusicVol(); bgMusic.play(); } } catch (e) { } return bgMusic; }
   function setMuted(v) { var want = v === true; if (want === musicMuted) return; toggleMusic(); }
@@ -293,6 +301,69 @@ var sfx = (function () {
     } catch (e) { /* stay silent */ }
   }
 
+  // Trabuco: heavy wide-bore blunderbuss blast.
+  function blunderbuss() {
+    var c = ready(); if (!c) return;
+    try {
+      var t = c.currentTime;
+      playNoise(c, t, { seconds: 0.04, filterType: 'bandpass', freq: 2400, peak: 0.35, attack: 0.002, decay: 0.04, q: 1.8 });
+      playNoise(c, t + 0.02, { seconds: 0.38, filterType: 'lowpass', freq: 1400, freqEnd: 110, peak: 0.95, attack: 0.003, decay: 0.35, q: 0.8 });
+      playTone(c, t + 0.02, { type: 'sawtooth', freq: 115, freqEnd: 28, glide: 0.25, seconds: 0.30, peak: 0.55, attack: 0.003, decay: 0.28 });
+    } catch (e) { /* stay silent */ }
+  }
+
+  // Jingal wall gun: sharp supersonic crack + deep metallic ring.
+  function jingal() {
+    var c = ready(); if (!c) return;
+    try {
+      var t = c.currentTime;
+      playNoise(c, t, { seconds: 0.45, filterType: 'lowpass', freq: 2200, freqEnd: 140, peak: 0.95, attack: 0.002, decay: 0.42, q: 1.1 });
+      playTone(c, t, { type: 'square', freq: 210, freqEnd: 42, glide: 0.32, seconds: 0.35, peak: 0.50, attack: 0.002, decay: 0.32 });
+      playTone(c, t + 0.01, { type: 'triangle', freq: 720, freqEnd: 340, glide: 0.18, seconds: 0.2, peak: 0.22, attack: 0.002, decay: 0.18 });
+    } catch (e) { /* stay silent */ }
+  }
+
+  // Headshot critical ping.
+  function headshot() {
+    var c = ready(); if (!c) return;
+    try {
+      var t = c.currentTime;
+      playTone(c, t, { type: 'triangle', freq: 1480, freqEnd: 1960, glide: 0.07, seconds: 0.11, peak: 0.32, attack: 0.002, decay: 0.1 });
+      playTone(c, t + 0.04, { type: 'sine', freq: 2220, seconds: 0.12, peak: 0.22, attack: 0.002, decay: 0.11 });
+    } catch (e) { /* stay silent */ }
+  }
+
+  // Saber parry metallic clash.
+  function parry() {
+    var c = ready(); if (!c) return;
+    try {
+      var t = c.currentTime;
+      playTone(c, t, { type: 'triangle', freq: 1180, freqEnd: 740, glide: 0.18, seconds: 0.24, peak: 0.42, attack: 0.002, decay: 0.22 });
+      playTone(c, t, { type: 'square', freq: 1620, freqEnd: 980, glide: 0.12, seconds: 0.14, peak: 0.22, attack: 0.001, decay: 0.13 });
+      playNoise(c, t, { seconds: 0.08, filterType: 'highpass', freq: 2400, peak: 0.28, attack: 0.001, decay: 0.07 });
+    } catch (e) { /* stay silent */ }
+  }
+
+  // Active reload snap.
+  function activeReload() {
+    var c = ready(); if (!c) return;
+    try {
+      var t = c.currentTime;
+      playTone(c, t, { type: 'triangle', freq: 660, freqEnd: 990, glide: 0.09, seconds: 0.12, peak: 0.32, attack: 0.002, decay: 0.1 });
+      playTone(c, t + 0.06, { type: 'sine', freq: 1320, seconds: 0.14, peak: 0.26, attack: 0.002, decay: 0.13 });
+    } catch (e) { /* stay silent */ }
+  }
+
+  // Congreve rocket launch hiss.
+  function rocketLaunch() {
+    var c = ready(); if (!c) return;
+    try {
+      var t = c.currentTime;
+      playNoise(c, t, { seconds: 0.65, filterType: 'bandpass', freq: 1200, freqEnd: 2800, peak: 0.36, attack: 0.04, decay: 0.58, q: 1.5 });
+      playTone(c, t, { type: 'sawtooth', freq: 240, freqEnd: 520, glide: 0.45, seconds: 0.48, peak: 0.14, attack: 0.03, decay: 0.42 });
+    } catch (e) { /* stay silent */ }
+  }
+
   // Victory: major triad arpeggio (C4 E4 G4 C5).
   function victory() {
     var c = ready(); if (!c) return;
@@ -355,11 +426,18 @@ var sfx = (function () {
     music: music,
     stopMusic: stopMusic,
     setMusicVolume: setMusicVolume,
+    setSfxVolume: setSfxVolume,
     duckMusic: duckMusic,
     toggleMusic: toggleMusic,
     isMuted: isMuted,
     setMuted: setMuted,
     shot: shot,
+    blunderbuss: blunderbuss,
+    jingal: jingal,
+    headshot: headshot,
+    parry: parry,
+    activeReload: activeReload,
+    rocketLaunch: rocketLaunch,
     enemyShot: enemyShot,
     swish: swish,
     reload: reload,

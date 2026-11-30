@@ -34,6 +34,19 @@ function createGameState() {
     reloadingUntil: 0,
     medkits: initialMedkits,
     healingUntil: 0,
+    crouching: false,
+    blocking: false,
+    activeReloadState: 'idle',
+    stats: {
+      shots: 0,
+      hits: 0,
+      kills: 0,
+      headshots: 0,
+      parries: 0,
+      cannonsFired: 0,
+      jingalsFired: 0,
+      bestStreak: 1,
+    },
   };
 }
 

@@ -255,3 +255,34 @@ test('shotgun con spread cero conserva kind y 22 de daño al impactar', () => {
   }
   assert.strictEqual(physics.getStats().projectiles, 0);
 });
+
+
+test('jingal pierces multiple enemies and fireRocket explodes on the fort', () => {
+  const { physics } = setup();
+  const e1 = makeEnemy(physics, 0, 2);
+  const e2 = makeEnemy(physics, 0, -2);
+  const rec = recorder();
+  physics.fireMusket({
+    from: { x: 0, y: 1.4, z: 10 },
+    dir: { x: 0, y: 0, z: -1 },
+    damage: 145,
+    pierce: 2,
+    kind: 'jingal',
+    owner: 'player',
+  });
+  run(physics, 0.4, rec.ctx);
+  assert.strictEqual(rec.calls.enemy.length, 2, 'jingal should pierce both soldiers');
+  assert.strictEqual(rec.calls.enemy[0].enemy, e1.pivot);
+  assert.strictEqual(rec.calls.enemy[1].enemy, e2.pivot);
+
+  const rec2 = recorder();
+  physics.fireRocket({
+    from: { x: 0, y: 1.4, z: -24 },
+    target: { x: 0, y: 0.4, z: 14 },
+    owner: 'enemy',
+    fortDamage: 7,
+  });
+  run(physics, 2.5, rec2.ctx);
+  assert.strictEqual(rec2.calls.fort.length, 1, 'rocket should damage fort on landing');
+  assert.strictEqual(rec2.calls.fort[0].damage, 7);
+});

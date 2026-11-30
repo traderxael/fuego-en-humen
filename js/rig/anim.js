@@ -368,7 +368,7 @@ var RigAnim = (function () {
     return smooth((t - t0) / Math.max(1e-6, t1 - t0));
   }
 
-  function Clips() {}
+  function Clips() { }
 
   // Port arms: the musket carried across the body, muzzle up.
   var PORT_X = 1.05;
@@ -820,6 +820,131 @@ var RigAnim = (function () {
         // chest slides sideways only, so the sleeves stay out of the frame.
         offsetPos(pose, 'chest', -0.30, -0.02, 0);
         addEuler(pose, 'chest', 0.012 * b, 0, 0);
+      },
+    };
+  };
+
+  // --- Saber (2) & Trabuco (3) viewmodel clips ----------------------------
+  Clips.vmSabreIdle = function () {
+    return {
+      name: 'vmSabreIdle',
+      duration: 3.4,
+      loop: true,
+      fn: function (t, pose) {
+        var b = Math.sin(t * 1.8);
+        vmWeapon(pose, 0.36 + b * 0.02, 0.72, -0.25 + b * 0.01);
+        offsetPos(pose, 'weapon', -0.02, 0.05 + b * 0.008, -0.05);
+        addEuler(pose, 'chest', 0.02 * b, -0.04, 0);
+        setHandMode(pose, 'L', 0);
+        setHand(pose, 'L', -0.16, -0.18, -0.22);
+      },
+    };
+  };
+
+  Clips.vmSabreSlash = function (side) {
+    var dir = side === -1 ? -1 : 1;
+    return {
+      name: 'vmSabreSlash',
+      duration: 0.38,
+      loop: false,
+      fn: function (t, pose) {
+        var wind = ramp(t, 0, 0.11);
+        var swing = ramp(t, 0.11, 0.24);
+        var recover = ramp(t, 0.24, 0.38);
+        var active = 1 - recover;
+        var sweep = (swing - 0.35 * wind) * active;
+        vmWeapon(
+          pose,
+          0.36 + wind * 0.45 - swing * 0.95 * active,
+          0.72 - dir * 0.55 * wind + dir * 1.35 * sweep,
+          -0.25 + dir * 0.65 * sweep
+        );
+        offsetPos(pose, 'weapon', -0.02 - dir * 0.14 * sweep, 0.05 - 0.08 * sweep, -0.08 - 0.12 * sweep);
+        addEuler(pose, 'chest', -0.08 * sweep, dir * 0.14 * sweep, 0);
+        setHandMode(pose, 'L', 0);
+        setHand(pose, 'L', -0.16, -0.18, -0.22);
+      },
+    };
+  };
+
+  Clips.vmSabreBlock = function () {
+    return {
+      name: 'vmSabreBlock',
+      duration: 2.0,
+      loop: true,
+      fn: function (t, pose) {
+        var b = Math.sin(t * 2.2);
+        vmWeapon(pose, 0.12 + b * 0.01, -0.62, 0.95);
+        offsetPos(pose, 'weapon', -0.16, 0.16, -0.12);
+        offsetPos(pose, 'chest', -0.18, 0.0, 0);
+        setHandMode(pose, 'L', 0);
+        setHand(pose, 'L', -0.10, -0.06, -0.28);
+      },
+    };
+  };
+
+  Clips.vmParryRiposte = function () {
+    return {
+      name: 'vmParryRiposte',
+      duration: 0.32,
+      loop: false,
+      additive: true,
+      fn: function (t, pose) {
+        var k = Math.max(0, 1 - t / 0.14);
+        addEuler(pose, 'weapon', -0.35 * k, 0.45 * k, -0.25 * k);
+        addEuler(pose, 'chest', -0.06 * k, -0.12 * k, 0);
+      },
+    };
+  };
+
+  Clips.vmTrabucoIdle = function () {
+    return {
+      name: 'vmTrabucoIdle',
+      duration: 3.6,
+      loop: true,
+      fn: function (t, pose) {
+        var b = Math.sin(t * 1.6);
+        vmWeapon(pose, 0.14 + b * 0.012, 0.88, 0.16);
+        offsetPos(pose, 'weapon', 0.01, 0.01, -0.02);
+        addEuler(pose, 'chest', b * 0.012, 0, 0);
+      },
+    };
+  };
+
+  Clips.vmTrabucoAim = function () {
+    return {
+      name: 'vmTrabucoAim',
+      duration: 3.0,
+      loop: true,
+      fn: function (t, pose) {
+        var b = Math.sin(t * 1.7);
+        vmWeapon(pose, 0.12 + b * 0.006, 0.32, 0.08);
+        offsetPos(pose, 'chest', -0.28, -0.03, 0);
+        addEuler(pose, 'chest', 0.012 * b, 0, 0);
+      },
+    };
+  };
+
+  // --- 3rd-person ladder climbing clip -----------------------------------
+  Clips.climb = function () {
+    return {
+      name: 'climb',
+      duration: 0.9,
+      loop: true,
+      fn: function (t, pose) {
+        var p = (t / 0.9) * Math.PI * 2;
+        var s = Math.sin(p);
+        setEuler(pose, 'weapon', 1.35, 0.25, 0.1);
+        setEuler(pose, 'chest', 0.22, s * 0.08, 0);
+        setEuler(pose, 'head', -0.25, 0, 0);
+        setEuler(pose, 'thighR', -0.65 + s * 0.45, 0, 0.12);
+        setEuler(pose, 'thighL', -0.65 - s * 0.45, 0, -0.12);
+        setEuler(pose, 'shinR', 0.85 - s * 0.4, 0, 0);
+        setEuler(pose, 'shinL', 0.85 + s * 0.4, 0, 0);
+        setHandMode(pose, 'R', 0);
+        setHandMode(pose, 'L', 0);
+        setHand(pose, 'R', 0.22, 0.18 + s * 0.16, -0.26);
+        setHand(pose, 'L', -0.22, 0.18 - s * 0.16, -0.26);
       },
     };
   };

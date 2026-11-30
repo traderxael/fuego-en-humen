@@ -4,12 +4,13 @@
 var logicConfig = (typeof module !== 'undefined' && module.exports)
   ? require('./config')
   : {
-      WEAPONS: WEAPONS,
-      WAVES: WAVES,
-      PLAYER_HP: PLAYER_HP,
-      FORT_INTEGRITY: FORT_INTEGRITY,
-      MEDKIT: (typeof MEDKIT !== 'undefined' ? MEDKIT : null),
-    };
+    WEAPONS: WEAPONS,
+    WAVES: WAVES,
+    PLAYER_HP: PLAYER_HP,
+    FORT_INTEGRITY: FORT_INTEGRITY,
+    MEDKIT: (typeof MEDKIT !== 'undefined' ? MEDKIT : null),
+    COMBAT: (typeof COMBAT !== 'undefined' ? COMBAT : null),
+  };
 
 function startReload(weapon, state) {
   var def = logicConfig.WEAPONS[weapon];
@@ -86,4 +87,40 @@ function reloadProgress(reloadingUntil, now, reloadTime) {
   return Math.max(0, Math.min(1, 1 - remaining / reloadTime));
 }
 
-if (typeof module !== 'undefined') module.exports = { startReload, applyWaveDamage, applyPlayerDamage, startHeal, applyPlayerHeal, steerTowards, heartbeatInterval, reloadProgress };
+function isHeadshot(hitY, enemyFeetY) {
+  if (!Number.isFinite(hitY) || !Number.isFinite(enemyFeetY)) return false;
+  var minH = (logicConfig.COMBAT && typeof logicConfig.COMBAT.headshotMinHeight === 'number')
+    ? logicConfig.COMBAT.headshotMinHeight
+    : 1.38;
+  return (hitY - enemyFeetY) >= minH;
+}
+
+function resolveActiveReload(progress, attempted) {
+  if (attempted) return 'ignore';
+  if (!Number.isFinite(progress)) return 'jam';
+  var start = (logicConfig.COMBAT && typeof logicConfig.COMBAT.activeReloadStart === 'number')
+    ? logicConfig.COMBAT.activeReloadStart
+    : 0.52;
+  var end = (logicConfig.COMBAT && typeof logicConfig.COMBAT.activeReloadEnd === 'number')
+    ? logicConfig.COMBAT.activeReloadEnd
+    : 0.68;
+  if (progress >= start && progress <= end) return 'perfect';
+  return 'jam';
+}
+
+function resolveMeleeDefense(damage, isBlocking, blockStartedAt, now) {
+  var dmg = Number.isFinite(damage) ? Math.max(0, damage) : 0;
+  if (!isBlocking) return { damage: dmg, parried: false, blocked: false };
+  var parryWin = (logicConfig.COMBAT && typeof logicConfig.COMBAT.parryWindow === 'number')
+    ? logicConfig.COMBAT.parryWindow
+    : 0.35;
+  var mult = (logicConfig.COMBAT && typeof logicConfig.COMBAT.blockDamageMult === 'number')
+    ? logicConfig.COMBAT.blockDamageMult
+    : 0.35;
+  if (Number.isFinite(blockStartedAt) && Number.isFinite(now) && (now - blockStartedAt) >= 0 && (now - blockStartedAt) <= parryWin) {
+    return { damage: 0, parried: true, blocked: true };
+  }
+  return { damage: dmg > 0 ? Math.max(1, Math.round(dmg * mult)) : 0, parried: false, blocked: true };
+}
+
+if (typeof module !== 'undefined') module.exports = { startReload, applyWaveDamage, applyPlayerDamage, startHeal, applyPlayerHeal, steerTowards, heartbeatInterval, reloadProgress, isHeadshot, resolveActiveReload, resolveMeleeDefense };

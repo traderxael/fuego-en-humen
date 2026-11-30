@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { WEAPONS, WAVES, PLAYER_HP, FORT_INTEGRITY, MEDKIT } = require('../js/logic/config');
+const { WEAPONS, WAVES, PLAYER_HP, FORT_INTEGRITY, MEDKIT, JINGAL, COMBAT } = require('../js/logic/config');
 const { createGameState, setPhase, nextWave } = require('../js/logic/state');
 const {
   startReload,
@@ -10,6 +10,9 @@ const {
   startHeal,
   applyPlayerHeal,
   steerTowards,
+  isHeadshot,
+  resolveActiveReload,
+  resolveMeleeDefense,
 } = require('../js/logic/combat');
 
 test('createGameState starts in menu with wave 1 and full HP/integrity', () => {
@@ -157,4 +160,28 @@ test('startHeal and applyPlayerHeal manage portable medkits and medical stations
   assert.strictEqual(startHeal(state, true), true, 'station heal does not consume portable medkit');
   assert.strictEqual(state.medkits, MEDKIT.initialCharges - 1);
   assert.strictEqual(applyPlayerHeal(state, MEDKIT.stationHealAmount), PLAYER_HP, 'HP clamps at 100');
+});
+
+
+test('WEAPONS defines trabuco and JINGAL / COMBAT constants are present', () => {
+  assert.ok(WEAPONS.trabuco);
+  assert.strictEqual(WEAPONS.trabuco.pellets, 8);
+  assert.strictEqual(WEAPONS.trabuco.damage, 22);
+  assert.ok(JINGAL.damage >= 100);
+  assert.strictEqual(JINGAL.pierce, 2);
+  assert.ok(COMBAT.headshotMult > 1.5);
+});
+
+test('isHeadshot, resolveActiveReload and resolveMeleeDefense evaluate combat edge cases', () => {
+  assert.strictEqual(isHeadshot(1.55, 0), true);
+  assert.strictEqual(isHeadshot(1.10, 0), false);
+  assert.strictEqual(isHeadshot(NaN, 0), false);
+
+  assert.strictEqual(resolveActiveReload(0.60, false), 'perfect');
+  assert.strictEqual(resolveActiveReload(0.20, false), 'jam');
+  assert.strictEqual(resolveActiveReload(0.60, true), 'ignore');
+
+  assert.deepStrictEqual(resolveMeleeDefense(20, false, 0, 1), { damage: 20, parried: false, blocked: false });
+  assert.deepStrictEqual(resolveMeleeDefense(20, true, 5.0, 5.2), { damage: 0, parried: true, blocked: true });
+  assert.deepStrictEqual(resolveMeleeDefense(20, true, 5.0, 6.0), { damage: 7, parried: false, blocked: true });
 });

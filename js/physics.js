@@ -101,7 +101,7 @@ var GamePhysics = (function () {
     });
     cworld.addBody(ground);
 
-    var colliders = (world && world.colliders) || [];
+    var colliders = ((world && world.colliders) || []).concat((world && world.stepColliders) || []);
     for (var i = 0; i < colliders.length; i++) {
       var d = colliders[i];
       var wall = new C.Body({
@@ -301,15 +301,46 @@ var GamePhysics = (function () {
       var proj = {
         kind: kind,
         owner: owner,
+        origin: plain(from),
         pos: from,
         vel: { x: dir.x * speed, y: dir.y * speed, z: dir.z * speed },
         damage: opts.damage || 10,
+        pierce: opts.pierce || 0,
+        hitBodyIds: {},
         radius: 0.04,
-        life: MUSKET_LIFE,
+        life: opts.life || MUSKET_LIFE,
         mask: owner === 'enemy' ? (GROUP.WORLD | GROUP.PLAYER) : (GROUP.WORLD | GROUP.ENEMY),
         trail: opts.withTrail === false
           ? null
           : (effects && typeof effects.trail === 'function' ? effects.trail(from, kind) : null),
+      };
+      projectiles.push(proj);
+      return proj;
+    }
+
+    function fireRocket(opts) {
+      opts = opts || {};
+      if (!opts.from || !opts.target) return null;
+      var speed = opts.speed || 38;
+      var owner = opts.owner === 'player' ? 'player' : 'enemy';
+      var from = plain(opts.from);
+      var vel = PhysicsLogic.ballisticVelocity(from, opts.target, speed, GRAVITY * 0.35);
+      var proj = {
+        kind: 'rocket',
+        owner: owner,
+        origin: plain(from),
+        pos: from,
+        vel: vel,
+        gravityScale: 0.35,
+        damage: opts.damage || 80,
+        blastRadius: opts.blastRadius || 3.8,
+        blastDamage: opts.blastDamage || 22,
+        fortDamage: opts.fortDamage || 7,
+        radius: 0.14,
+        life: 6.0,
+        mask: owner === 'enemy' ? (GROUP.WORLD | GROUP.PLAYER) : (GROUP.WORLD | GROUP.ENEMY),
+        trail: effects && typeof effects.trail === 'function' ? effects.trail(from, 'rocket') : null,
+        mesh: effects && typeof effects.cannonball === 'function' ? effects.cannonball(from) : null,
       };
       projectiles.push(proj);
       return proj;
@@ -351,6 +382,7 @@ var GamePhysics = (function () {
       var proj = {
         kind: 'cannon',
         owner: owner,
+        origin: plain(from),
         pos: from,
         vel: vel,
         damage: opts.damage || 120,
@@ -485,7 +517,7 @@ var GamePhysics = (function () {
       var pd = distanceToBody(playerBody, point);
       if (pd < proj.blastRadius && typeof ctx.onPlayerHit === 'function') {
         var blast = Math.round(proj.blastDamage * PhysicsLogic.falloff(pd, proj.blastRadius));
-        if (blast > 0) ctx.onPlayerHit(blast, point, 'cannon');
+        if (blast > 0) ctx.onPlayerHit(blast, point, proj.kind, proj.origin || point);
       }
     }
 
@@ -500,9 +532,9 @@ var GamePhysics = (function () {
       var dir = normalizeDir(proj.vel);
       var entry = body ? bodyToEntry.get(body.id) : null;
 
-      if (proj.kind === 'cannon') {
+      if (proj.kind === 'cannon' || proj.kind === 'rocket') {
         if (!entry && body !== playerBody && typeof ctx.onWorldImpact === 'function') {
-          ctx.onWorldImpact(point, normal, 'cannon');
+          ctx.onWorldImpact(point, normal, proj.kind);
         }
         explode(proj, point, normal, ctx);
         disposeProjectile(proj);
@@ -511,11 +543,23 @@ var GamePhysics = (function () {
       }
 
       if (entry && proj.owner === 'player' && typeof ctx.onEnemyHit === 'function') {
-        if (effects && typeof effects.impact === 'function') effects.impact(point, normal, 'flesh');
-        ctx.onEnemyHit(entry.pivot, proj.damage, point, dir, proj.kind);
+        if (!proj.hitBodyIds || !proj.hitBodyIds[body.id]) {
+          if (proj.hitBodyIds) proj.hitBodyIds[body.id] = true;
+          if (effects && typeof effects.impact === 'function') effects.impact(point, normal, 'flesh');
+          ctx.onEnemyHit(entry.pivot, proj.damage, point, dir, proj.kind);
+        }
+        if ((proj.pierce || 0) > 0) {
+          proj.pierce -= 1;
+          proj.pos = {
+            x: point.x + dir.x * 0.55,
+            y: point.y + dir.y * 0.55,
+            z: point.z + dir.z * 0.55,
+          };
+          return;
+        }
       } else if (body === playerBody && proj.owner === 'enemy' && typeof ctx.onPlayerHit === 'function') {
         if (effects && typeof effects.impact === 'function') effects.impact(point, normal, 'flesh');
-        ctx.onPlayerHit(proj.damage, point, proj.kind);
+        ctx.onPlayerHit(proj.damage, point, proj.kind, proj.origin || point);
       } else {
         var kind = impactKind(point);
         if (effects && typeof effects.impact === 'function') effects.impact(point, normal, kind);
@@ -536,7 +580,7 @@ var GamePhysics = (function () {
         }
 
         var prev = { x: proj.pos.x, y: proj.pos.y, z: proj.pos.z };
-        proj.vel.y -= GRAVITY * dt;
+        proj.vel.y -= GRAVITY * (proj.gravityScale || 1) * dt;
         var next = {
           x: proj.pos.x + proj.vel.x * dt,
           y: proj.pos.y + proj.vel.y * dt,
@@ -607,6 +651,7 @@ var GamePhysics = (function () {
       removeEntry: removeEntry,
       fireMusket: fireMusket,
       fireShotgun: fireShotgun,
+      fireRocket: fireRocket,
       fireCannon: fireCannon,
       spawnDebris: spawnDebris,
       step: step,

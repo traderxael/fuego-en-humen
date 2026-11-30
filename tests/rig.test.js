@@ -163,3 +163,25 @@ test('the viewmodel rig only carries arms', () => {
   anim.update(0.1);
   assert.ok(vm.byName.handR.quaternion.length() > 0.99);
 });
+
+
+test('saber, trabuco and ladder climb clips animate bones cleanly', () => {
+  const vm = Rig.buildViewmodel({});
+  const vmAnim = new RigAnim.Animator(vm);
+  for (const clip of [
+    RigAnim.Clips.vmSabreIdle(),
+    RigAnim.Clips.vmSabreSlash(1),
+    RigAnim.Clips.vmSabreBlock(),
+    RigAnim.Clips.vmTrabucoIdle(),
+    RigAnim.Clips.vmTrabucoAim(),
+  ]) {
+    vmAnim.play(clip, { restart: true });
+    vmAnim.update(0.15);
+    assert.ok(vm.byName.weapon.quaternion.length() > 0.99);
+  }
+  const rig = buildRig();
+  const anim = new RigAnim.Animator(rig);
+  anim.play(RigAnim.Clips.climb());
+  anim.update(0.25);
+  assert.ok(rig.byName.thighR.quaternion.length() > 0.99);
+});

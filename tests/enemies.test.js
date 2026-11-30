@@ -137,3 +137,51 @@ test('applyHit recuerda el tipo de atacante para que las bajas aliadas no sumen'
   Enemies.applyHit(enemy, 20, { x: 0, z: 1 }, null, 'musket');
   assert.strictEqual(enemy.userData.lastHitKind, 'musket');
 });
+
+
+test('applyHit applies headshot multiplier above 1.38 m and caps shotgun knockback', () => {
+  const { physics } = fakePhysics();
+  Enemies.bindPhysics(physics);
+  const scene = new THREE.Scene();
+  const enemies = [];
+  Enemies.spawnWave(scene, { count: 1, interval: 1, hp: 200, damage: 10 }, enemies, 1);
+  const enemy = enemies[0];
+  enemy.userData.body.position.y = 0.9; // feetY = 0
+
+  Enemies.applyHit(enemy, 80, { x: 0, z: -1 }, { x: 0, y: 1.55, z: 0 }, 'musket');
+  assert.strictEqual(enemy.userData.lastHitCritical, true);
+  assert.strictEqual(enemy.userData.hp, 200 - Math.round(80 * 1.85));
+
+  const vxBefore = enemy.userData.body.velocity.x;
+  Enemies.applyHit(enemy, 22, { x: 1, z: 0 }, { x: 0, y: 0.9, z: 0 }, 'shotgun');
+  assert.strictEqual(enemy.userData.lastHitCritical, false);
+  assert.ok(enemy.userData.body.velocity.x - vxBefore < 0.2, 'shotgun knockback should stay gentle per pellet');
+});
+
+test('rocketeer fires Congreve rockets and wave 5+ marines climb ladders', () => {
+  const rockets = [];
+  const { physics } = fakePhysics();
+  physics.fireRocket = (opts) => rockets.push(opts);
+  Enemies.bindPhysics(physics);
+  const scene = new THREE.Scene();
+  const enemies = [];
+  Enemies.spawnWave(scene, { count: 2, interval: 0.1, hp: 60, damage: 12, archetypes: ['rocketeer', 'marine'] }, enemies, 5);
+  const player = makePlayer(enemies, 0, 20);
+  Enemies.updateEnemies(0.016, player, { fort: { position: { z: 20 } } }, {});
+  Enemies.updateEnemies(0.2, player, { fort: { position: { z: 20 } } }, {});
+
+  const rocketeer = enemies.find(e => e.userData.archetype === 'rocketeer');
+  const marine = enemies.find(e => e.userData.archetype === 'marine');
+  assert.ok(rocketeer && marine);
+
+  rocketeer.userData.body.position.z = -22;
+  rocketeer.userData.cooldown = 0;
+  marine.userData.body.position.x = -5;
+  marine.userData.body.position.z = 5; // right at north wallZ=6
+  const ladders = [{ position: { x: -5 }, visible: false }];
+  Enemies.updateEnemies(0.016, player, { fort: { position: { z: 20 } }, ladders }, {});
+
+  assert.strictEqual(rockets.length, 1, 'rocketeer should launch a Congreve rocket');
+  assert.strictEqual(marine.userData.aiState, 'climb');
+  assert.strictEqual(ladders[0].visible, true);
+});

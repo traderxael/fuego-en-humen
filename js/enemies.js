@@ -34,6 +34,16 @@ var Enemies = (function () {
     ? steerTowards
     : (typeof require !== 'undefined' ? require('./logic/combat').steerTowards : null);
 
+  var isHeadshotFn = (typeof isHeadshot !== 'undefined')
+    ? isHeadshot
+    : (typeof require !== 'undefined' ? require('./logic/combat').isHeadshot : null);
+
+  var COMBAT_CFG = (typeof COMBAT !== 'undefined')
+    ? COMBAT
+    : (typeof require !== 'undefined' ? require('./logic/config').COMBAT : null) || {
+      headshotMult: 1.85, headshotMinHeight: 1.38,
+    };
+
   var ModelsRef = (typeof Models !== 'undefined')
     ? Models
     : (typeof require !== 'undefined' ? require('./models') : null);
@@ -63,6 +73,7 @@ var Enemies = (function () {
       case 'death': CLIP[name] = C.death(); break;
       case 'limp': CLIP[name] = C.limp(); break;
       case 'kneel': CLIP[name] = C.kneel(); break;
+      case 'climb': CLIP[name] = C.climb ? C.climb() : C.walk(1); break;
       default: return null;
     }
     return CLIP[name];
@@ -90,6 +101,9 @@ var Enemies = (function () {
   var ARTILLERY_DAMAGE = 8;      // fort damage per artillery round
   var FLASH_SECONDS = 0.08;      // 80 ms emissive hit flash
   var FLASH_HEX = 0xffdd66;
+  var CRIT_FLASH_HEX = 0xffe875;
+  var ROCKET_INTERVAL = 6.5;
+  var LADDER_XS = [-13, -5, 5, 13];
   var CORPSE_SECONDS = 12;
   var ENEMY_TURN_RATE = 5.0;     // rad/s
   var ENEMY_ACCEL = 14;          // m/s^2 toward desired velocity
@@ -108,6 +122,7 @@ var Enemies = (function () {
     interval: 1,
     timer: 0,
     waveDef: null,
+    waveIndex: 1,
     spawnInto: null,
     scene: null,
     spawnedCount: 0,
@@ -125,12 +140,14 @@ var Enemies = (function () {
     var u = enemy.userData;
     var anim = u.animator;
     if (!anim) return;
-    var want = u.aiState === 'shoot' ? (u.kneelShooter ? 'kneel' : 'aim')
-      : u.aiState === 'melee' ? 'melee'
-        : 'advance';
+    var want = u.aiState === 'climb' ? 'climb'
+      : u.aiState === 'shoot' ? (u.kneelShooter ? 'kneel' : 'aim')
+        : u.aiState === 'melee' ? 'melee'
+          : 'advance';
     if (want !== u.animState) {
       u.animState = want;
       if (want === 'melee') anim.play(clip('melee'), { fade: 0.12 });
+      else if (want === 'climb') anim.play(clip('climb'), { fade: 0.14 });
       else if (want === 'kneel') anim.play(clip('kneel'), { fade: 0.28 });
       else if (want === 'aim') anim.play(clip('aim'), { fade: 0.28 });
       else anim.play(clip('walk'), { fade: 0.28 });
@@ -214,15 +231,16 @@ var Enemies = (function () {
     return mats;
   }
 
-  function flashEnemy(enemy) {
+  function flashEnemy(enemy, critical) {
     if (!enemy) return;
     if (!enemy.userData.flashMats) enemy.userData.flashMats = collectEmissiveMaterials(enemy);
     var mats = enemy.userData.flashMats;
+    var hex = critical ? CRIT_FLASH_HEX : FLASH_HEX;
     for (var i = 0; i < mats.length; i++) {
-      mats[i].m.emissive.setHex(FLASH_HEX);
-      mats[i].m.emissiveIntensity = 0.9;
+      mats[i].m.emissive.setHex(hex);
+      mats[i].m.emissiveIntensity = critical ? 1.4 : 0.9;
     }
-    enemy.userData.flashT = FLASH_SECONDS;
+    enemy.userData.flashT = critical ? FLASH_SECONDS * 1.4 : FLASH_SECONDS;
   }
 
   function tickFlash(enemy, dt) {
@@ -249,6 +267,7 @@ var Enemies = (function () {
     rifleman: { variant: 'british', hp: 1, damage: 1, speed: 1, score: 100, label: 'Fusilero' },
     marine: { variant: 'marine', hp: 1.3, damage: 1.15, speed: 1.25, score: 175, label: 'Royal Marine' },
     officer: { variant: 'officer', hp: 1.9, damage: 1.25, speed: 1.1, score: 400, label: 'Oficial' },
+    rocketeer: { variant: 'marine', hp: 1.25, damage: 1.1, speed: 0.9, score: 275, label: 'Cohetero Congreve' },
   };
 
   function attachRigWeapon(rig, visual) {
@@ -272,7 +291,7 @@ var Enemies = (function () {
     return visual;
   }
 
-  function makeSoldier(waveDef, archetypeName) {
+  function makeSoldier(waveDef, archetypeName, waveIndex) {
     if (!RigRef || typeof RigRef.buildSoldier !== 'function') {
       throw new Error('Enemies.spawnWave: Rig.buildSoldier unavailable');
     }
@@ -284,25 +303,40 @@ var Enemies = (function () {
     // the AI only plays a new clip when the state actually changes.
     var animator = AnimRef ? new AnimRef.Animator(rig) : null;
     if (animator) animator.play(clip('walk'), { fade: 0 });
+    var wIdx = waveIndex || 1;
+    var flankSpan = wIdx >= 4 ? 5.5 : 2.5;
     pivot.userData = {
       type: 'british-soldier',
       kind: 'soldier',
       hp: Math.round(waveDef.hp * arch.hp),
       damage: Math.round(waveDef.damage * arch.damage),
+      speedMult: arch.speed || 1,
       aiState: 'advance',
       animState: 'advance',
       cooldown: 0.5 + Math.random() * 1.2, // desync first volley
-      offsetX: (Math.random() * 2 - 1) * 2.5,
+      offsetX: (Math.random() * 2 - 1) * flankSpan,
       targetX: 0,
       yaw: Math.PI,
       stagger: 0,
       rig: rig,
       animator: animator,
       archetype: archetypeName || 'rifleman',
+      waveIndex: wIdx,
       kneelShooter: (archetypeName === 'rifleman' || !archetypeName) && Math.random() < 0.5,
       score: arch.score,
+      lastHitCritical: false,
+      breached: false,
+      climbProgress: 0,
       dead: false,
     };
+    if (archetypeName === 'rocketeer' && ModelsRef && typeof ModelsRef.makeRocketeerPack === 'function') {
+      var pack = ModelsRef.makeRocketeerPack();
+      if (pack) {
+        pack.position.set(0, 1.12 - CENTER_Y, 0.22);
+        pivot.add(pack);
+        pivot.userData.rocketeerPack = pack;
+      }
+    }
     if (!attachGlbVisual(pivot, rig, pivot.userData)) {
       rig.group.position.y = -CENTER_Y; // pivot sits at the body centre
       pivot.add(rig.group);
@@ -368,7 +402,7 @@ var Enemies = (function () {
   }
 
   function spawnIntoWave(scene, waveDef, into, spawnIndex) {
-    var enemy = makeSoldier(waveDef, archetypeFor(waveDef, spawnIndex));
+    var enemy = makeSoldier(waveDef, archetypeFor(waveDef, spawnIndex), pending.waveIndex);
     placeSoldier(enemy, pending.spawnPoints || SPAWN_POINTS, spawnIndex);
     scene.add(enemy);
     trackMaterials(enemy);
@@ -384,13 +418,14 @@ var Enemies = (function () {
     var index = resolveWaveIndex(waveDef, waveIndex);
 
     pending.waveDef = waveDef;
+    pending.waveIndex = index;
     pending.interval = waveDef.interval || 1;
     pending.timer = pending.interval;
     pending.spawnInto = into;
     pending.scene = scene;
     pending.spawnPoints = SPAWN_POINTS;
 
-    var first = makeSoldier(waveDef, archetypeFor(waveDef, 0));
+    var first = makeSoldier(waveDef, archetypeFor(waveDef, 0), index);
     placeSoldier(first, SPAWN_POINTS, Math.floor(Math.random() * SPAWN_POINTS.length));
     scene.add(first);
     trackMaterials(first);
@@ -423,8 +458,18 @@ var Enemies = (function () {
     if (!enemy || !enemy.userData) return false;
     var u = enemy.userData;
     if (typeof u.hp !== 'number' || u.hp <= 0) return false;
-    u.hp -= damage;
-    flashEnemy(enemy);
+    var finalDamage = damage;
+    var isCrit = false;
+    if (u.kind === 'soldier' && (kind === 'musket' || kind === 'shotgun' || kind === 'jingal') && point && isHeadshotFn) {
+      var feetY = (u.body ? u.body.position.y : enemy.position.y) - CENTER_Y;
+      if (isHeadshotFn(point.y, feetY)) {
+        finalDamage = Math.round(damage * (COMBAT_CFG.headshotMult || 1.85));
+        isCrit = true;
+      }
+    }
+    u.lastHitCritical = isCrit;
+    u.hp -= finalDamage;
+    flashEnemy(enemy, isCrit);
 
     var dx = dir && Number.isFinite(dir.x) ? dir.x : 0;
     var dz = dir && Number.isFinite(dir.z) ? dir.z : 1;
@@ -434,12 +479,15 @@ var Enemies = (function () {
     dz /= len;
     u.lastHitDir = { x: dx, z: dz };
     u.lastHitKind = kind;
-    u.stagger = Math.max(u.stagger || 0, 0.28);
+    u.stagger = Math.max(u.stagger || 0, isCrit ? 0.42 : 0.28);
     if (u.animator) u.animator.playAdditive(clip('hit'), 1);
 
     var body = u.body;
     if (body && u.kind === 'soldier') {
-      var strength = kind === 'cannon' ? 2.0 : (kind === 'sable' ? 2.4 : 0.7);
+      var strength = kind === 'cannon' ? 2.0
+        : (kind === 'sable' ? 2.4
+          : (kind === 'jingal' ? 1.8
+            : (kind === 'shotgun' ? 0.12 : 0.7)));
       body.velocity.x += dx * strength;
       body.velocity.z += dz * strength;
     }
@@ -513,14 +561,15 @@ var Enemies = (function () {
     }
   }
 
-  function fireMusket(enemy, playerPos, effects) {
+  function fireMusket(enemy, playerPos, effects, eyeHeightOffset) {
     var body = enemy.userData.body;
     if (!body) return;
     var pos = body.position;
     var eye = { x: pos.x, y: pos.y + ENEMY_MUZZLE_Y, z: pos.z };
     // Aim at the upper body: a chest-flat shot would always hit the 1.3 m
     // parapet, so British muskets clear it by aiming at the exposed torso/head.
-    var target = { x: playerPos.x, y: playerPos.y + 0.75, z: playerPos.z };
+    var targetY = playerPos.y + (typeof eyeHeightOffset === 'number' ? eyeHeightOffset : 0.75);
+    var target = { x: playerPos.x, y: targetY, z: playerPos.z };
     var dx = target.x - eye.x;
     var dy = target.y - eye.y;
     var dz = target.z - eye.z;
@@ -547,6 +596,70 @@ var Enemies = (function () {
     flashEnemy(enemy);
     if (typeof sfx !== 'undefined' && sfx && typeof sfx.enemyShot === 'function') {
       sfx.enemyShot();
+    }
+  }
+
+  function fireCongreveRocket(enemy, wallZ, effects) {
+    var body = enemy.userData.body;
+    if (!body) return;
+    var pos = body.position;
+    var muzzle = { x: pos.x, y: pos.y + 0.55, z: pos.z + 0.4 };
+    var tx = clamp(pos.x + (Math.random() - 0.5) * 14, -15, 15);
+    var tz = wallZ + 2 + Math.random() * 10;
+    var target = { x: tx, y: 0.4, z: tz };
+    if (physicsRef && typeof physicsRef.fireRocket === 'function') {
+      physicsRef.fireRocket({
+        from: muzzle,
+        target: target,
+        owner: 'enemy',
+        speed: 38,
+        blastRadius: 3.8,
+        blastDamage: 22,
+        fortDamage: 7,
+      });
+    } else if (physicsRef && typeof physicsRef.fireCannon === 'function') {
+      physicsRef.fireCannon({
+        from: muzzle,
+        target: target,
+        owner: 'enemy',
+        speed: 45,
+        blastRadius: 3.4,
+        blastDamage: 20,
+        fortDamage: 7,
+      });
+    }
+    if (effects && typeof effects.muzzleFlash === 'function') {
+      effects.muzzleFlash(muzzle, { x: 0, y: 0.25, z: 1 }, { big: true });
+    }
+    if (enemy.userData.animator) enemy.userData.animator.playAdditive(clip('fire'), 1);
+    flashEnemy(enemy);
+    if (typeof sfx !== 'undefined' && sfx) {
+      if (typeof sfx.rocketLaunch === 'function') sfx.rocketLaunch();
+      else if (typeof sfx.enemyShot === 'function') sfx.enemyShot();
+    }
+  }
+
+  function nearestLadderX(x) {
+    var best = LADDER_XS[0];
+    var bestDist = Math.abs(x - best);
+    for (var i = 1; i < LADDER_XS.length; i++) {
+      var d = Math.abs(x - LADDER_XS[i]);
+      if (d < bestDist) { bestDist = d; best = LADDER_XS[i]; }
+    }
+    return best;
+  }
+
+  function staggerEnemy(enemy, seconds, awayFromPos) {
+    if (!enemy || !enemy.userData || enemy.userData.dead) return;
+    var u = enemy.userData;
+    u.stagger = Math.max(u.stagger || 0, seconds || 1.4);
+    if (u.animator) u.animator.playAdditive(clip('hit'), 1);
+    if (u.body && awayFromPos) {
+      var dx = u.body.position.x - awayFromPos.x;
+      var dz = u.body.position.z - awayFromPos.z;
+      var len = Math.hypot(dx, dz) || 1;
+      u.body.velocity.x += (dx / len) * 3.2;
+      u.body.velocity.z += (dz / len) * 3.2;
     }
   }
 
@@ -643,8 +756,11 @@ var Enemies = (function () {
       var dz = playerPos.z - pos.z;
       var distPlayer = Math.hypot(dx, dz);
       var distWall = wallZ - pos.z;
-      var playerChest = { x: playerPos.x, y: playerPos.y + 0.35, z: playerPos.z };
-      var playerHead = { x: playerPos.x, y: playerPos.y + 0.75, z: playerPos.z };
+      var eyeOffset = (player && typeof player.getEyeHeightOffset === 'function')
+        ? player.getEyeHeightOffset()
+        : 0.75;
+      var playerChest = { x: playerPos.x, y: playerPos.y + Math.min(0.35, eyeOffset), z: playerPos.z };
+      var playerHead = { x: playerPos.x, y: playerPos.y + eyeOffset, z: playerPos.z };
       var eye = { x: pos.x, y: pos.y + ENEMY_MUZZLE_Y, z: pos.z };
       var canSeeChest = physicsRef
         ? physicsRef.lineOfSight(eye, playerChest)
@@ -652,7 +768,7 @@ var Enemies = (function () {
       var canSeePlayer = physicsRef
         ? physicsRef.lineOfSight(eye, playerHead)
         : true;
-      var atWall = distWall <= MELEE_RANGE;
+      var atWall = !u.breached && distWall <= MELEE_RANGE;
       var atPlayer = distPlayer <= MELEE_RANGE && canSeeChest;
 
       if (u.stagger > 0) {
@@ -664,47 +780,106 @@ var Enemies = (function () {
         continue;
       }
 
+      // Active bamboo ladder climb in waves >= 5 for marines reaching the north parapet.
+      if (u.aiState === 'climb') {
+        u.climbProgress = (u.climbProgress || 0) + dt * 0.55;
+        var p = clamp(u.climbProgress, 0, 1);
+        var lx = u.climbX != null ? u.climbX : pos.x;
+        var climbY = p < 0.55
+          ? CENTER_Y + (p / 0.55) * 1.45
+          : 2.35 - ((p - 0.55) / 0.45) * 1.45;
+        var climbZ = (wallZ - 0.9) + p * 2.5;
+        pos.x = approach(pos.x, lx, 4 * dt);
+        pos.y = climbY;
+        pos.z = climbZ;
+        body.velocity.x = 0;
+        body.velocity.y = 0;
+        body.velocity.z = 0;
+        u.yaw = Math.PI;
+        enemy.rotation.y = u.yaw;
+        body.quaternion.setFromEuler(0, u.yaw, 0);
+        updateEnemyAnim(enemy, dt, SPEED);
+        if (p >= 1) {
+          u.breached = true;
+          u.aiState = 'advance';
+          pos.y = CENTER_Y;
+        }
+        continue;
+      }
+
       var desiredX = 0;
       var desiredZ = 0;
 
-      if (atPlayer || atWall) {
+      if (atPlayer) {
         u.aiState = 'melee';
-        var face = atPlayer ? Math.atan2(dx, dz) + Math.PI : Math.PI;
-        u.yaw = angleTowards(u.yaw, face, ENEMY_TURN_RATE * dt);
+        u.yaw = angleTowards(u.yaw, Math.atan2(dx, dz) + Math.PI, ENEMY_TURN_RATE * dt);
         u.cooldown -= dt;
         if (u.cooldown <= 0) {
           u.cooldown = MELEE_COOLDOWN;
-          if (atPlayer) {
-            if (typeof callbacks.onEnemyDamagePlayer === 'function') {
-              callbacks.onEnemyDamagePlayer(u.damage || 10);
-            }
-          } else {
-            if (typeof callbacks.onEnemyReachWall === 'function') {
-              callbacks.onEnemyReachWall(enemy);
-            } else if (typeof callbacks.onEnemyDamageFort === 'function') {
-              callbacks.onEnemyDamageFort(u.damage || 10);
-            }
-            if (world && Array.isArray(world.ladders)) {
-              for (var ldi = 0; ldi < world.ladders.length; ldi++) world.ladders[ldi].visible = true;
-            }
-            if (effects && typeof effects.impact === 'function') {
-              effects.impact({ x: pos.x, y: 1.0, z: wallZ - 0.7 }, { x: 0, y: 0, z: -1 }, 'wall');
-            }
+          if (typeof callbacks.onEnemyDamagePlayer === 'function') {
+            callbacks.onEnemyDamagePlayer(u.damage || 10, enemy);
           }
         }
-      } else if (!wallRush && distPlayer <= SHOOT_RANGE && canSeePlayer) {
+      } else if (atWall && u.archetype === 'marine' && (u.waveIndex || 1) >= 5 && !u.breached) {
+        var lxTarget = nearestLadderX(pos.x);
+        if (Math.abs(pos.x - lxTarget) <= 2.4) {
+          u.aiState = 'climb';
+          u.climbX = lxTarget;
+          u.climbProgress = 0;
+          if (world && Array.isArray(world.ladders)) {
+            for (var li = 0; li < world.ladders.length; li++) {
+              if (Math.abs(world.ladders[li].position.x - lxTarget) < 1.2) {
+                world.ladders[li].visible = true;
+              }
+            }
+          }
+        } else {
+          u.aiState = 'advance';
+          desiredX = Math.sign(lxTarget - pos.x) * SPEED * (u.speedMult || 1);
+          desiredZ = 0;
+          u.yaw = angleTowards(u.yaw, Math.atan2(desiredX, 0.2) + Math.PI, ENEMY_TURN_RATE * dt);
+        }
+      } else if (atWall) {
+        u.aiState = 'melee';
+        u.yaw = angleTowards(u.yaw, Math.PI, ENEMY_TURN_RATE * dt);
+        u.cooldown -= dt;
+        if (u.cooldown <= 0) {
+          u.cooldown = MELEE_COOLDOWN;
+          if (typeof callbacks.onEnemyReachWall === 'function') {
+            callbacks.onEnemyReachWall(enemy);
+          } else if (typeof callbacks.onEnemyDamageFort === 'function') {
+            callbacks.onEnemyDamageFort(u.damage || 10);
+          }
+          if (world && Array.isArray(world.ladders)) {
+            for (var ldi = 0; ldi < world.ladders.length; ldi++) world.ladders[ldi].visible = true;
+          }
+          if (effects && typeof effects.impact === 'function') {
+            effects.impact({ x: pos.x, y: 1.0, z: wallZ - 0.7 }, { x: 0, y: 0, z: -1 }, 'wall');
+          }
+        }
+      } else if (u.archetype === 'rocketeer' && pos.z >= -32 && pos.z <= wallZ - 12) {
+        u.aiState = 'shoot';
+        u.yaw = angleTowards(u.yaw, Math.PI, ENEMY_TURN_RATE * dt);
+        u.cooldown -= dt;
+        if (u.cooldown <= 0) {
+          u.cooldown = ROCKET_INTERVAL;
+          fireCongreveRocket(enemy, wallZ, effects);
+        }
+      } else if (!u.breached && !wallRush && distPlayer <= SHOOT_RANGE && canSeePlayer) {
         u.aiState = 'shoot';
         u.yaw = angleTowards(u.yaw, Math.atan2(dx, dz) + Math.PI, ENEMY_TURN_RATE * dt);
         u.cooldown -= dt;
         if (u.cooldown <= 0) {
           u.cooldown = SHOOT_COOLDOWN * (officer ? 0.78 : 1);
-          fireMusket(enemy, playerPos, effects);
+          fireMusket(enemy, playerPos, effects, eyeOffset);
         }
       } else {
         u.aiState = 'advance';
-        var tx = clamp((u.targetX || 0) + (u.offsetX || 0), -WALL_HALF_SPAN, WALL_HALF_SPAN);
-        var dir = steerFn({ x: pos.x, z: pos.z }, { x: tx, z: wallZ });
-        var pace = SPEED * (officer ? 1.12 : 1);
+        var goal = u.breached
+          ? { x: playerPos.x, z: playerPos.z }
+          : { x: clamp((u.targetX || 0) + (u.offsetX || 0), -WALL_HALF_SPAN, WALL_HALF_SPAN), z: wallZ };
+        var dir = steerFn({ x: pos.x, z: pos.z }, goal);
+        var pace = SPEED * (u.speedMult || 1) * (officer ? 1.12 : 1);
         desiredX = dir.x * pace;
         desiredZ = dir.z * pace;
 
@@ -742,6 +917,7 @@ var Enemies = (function () {
     spawnWave: spawnWave,
     updateEnemies: updateEnemies,
     applyHit: applyHit,
+    staggerEnemy: staggerEnemy,
     flashEnemy: flashEnemy,
     pendingSpawns: pendingSpawns,
     updateCorpses: updateCorpses,
