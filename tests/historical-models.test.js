@@ -102,7 +102,7 @@ test('buildWorld monta la flota histórica sin luces ni colliders extra', () => 
   assert.equal(world.fireRafts.length, 2);
   assert.equal(world.village.length, 2);
   assert.equal(world.colliders.length, 11, 'la física no cambia');
-  assert.equal(lights(scene), 2, 'sin luces nuevas');
+  assert.equal(lights(scene), 6, '2 luces globales + 4 antorchas del fuerte');
 
   const positions = world.fireRafts.map((raft) => raft.mesh.position.y);
   world.update(2.5);
@@ -126,4 +126,27 @@ test('el fuerte monta cuatro jingales en el parapeto', () => {
   const world = context.buildWorld(new THREE.Scene());
   assert.equal(world.jingals.length, 4);
   for (const jingal of world.jingals) assert.equal(jingal.userData.type, 'jingal');
+});
+
+
+test('los modelos heroicos GLB de Hyper3D (trabuco y cañón) existen y son glTF 2.0 válidos', () => {
+  for (const name of ['trabuco-qing.glb', 'cannon-bronze-humen.glb']) {
+    const p = path.join(__dirname, '..', 'assets', 'models', name);
+    assert.ok(fs.existsSync(p), `falta ${name}`);
+    const buf = fs.readFileSync(p);
+    assert.ok(buf.length > 50000, `${name} demasiado pequeño`);
+    assert.equal(buf.slice(0, 4).toString('ascii'), 'glTF', `${name} cabecera glTF inválida`);
+    assert.equal(buf.readUInt32LE(4), 2, `${name} debe ser glTF 2.0`);
+  }
+});
+
+test('los modelos de antorcha, trabuco procedural y cohetero funcionan sin luces extra', () => {
+  const Models = runtime();
+  const torch = Models.makeTorchBrazier();
+  assert.equal(torch.userData.type, 'torch-brazier');
+  assert.equal(lights(torch), 0);
+  const trabuco = Models.makeTrabuco();
+  assert.equal(trabuco.userData.type, 'trabuco');
+  const pack = Models.makeRocketeerPack();
+  assert.equal(pack.userData.type, 'rocketeer-pack');
 });

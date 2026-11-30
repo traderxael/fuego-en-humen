@@ -230,7 +230,7 @@ test('cada cañón descansa sobre una plataforma compartida y sin collider extra
   assert.equal(world.colliders.length, 11);
 });
 
-test('buildWorld mantiene seis muros, once colliders y dos luces', () => {
+test('buildWorld mantiene seis muros, once colliders, banquetas transitables y luces de antorcha sin sombras', () => {
   const { buildWorld } = runtime();
   const scene = new THREE.Scene();
   const world = buildWorld(scene);
@@ -238,9 +238,17 @@ test('buildWorld mantiene seis muros, once colliders y dos luces', () => {
   const kinds = Array.from(world.walls, w => w.userData.kind).sort();
   assert.deepEqual(kinds, ['arm', 'arm', 'landward', 'parapet', 'side', 'side']);
   assert.equal(world.colliders.length, 11, 'la física de la muralla no cambia');
+  assert.equal(world.stepColliders.length, 6, 'tres banquetas con rampa transitable');
   let lights = 0;
-  scene.traverse(object => { if (object.isLight) lights++; });
-  assert.equal(lights, 2, 'sin luces nuevas');
+  let shadowLights = 0;
+  scene.traverse(object => {
+    if (object.isLight) {
+      lights++;
+      if (object.castShadow) shadowLights++;
+    }
+  });
+  assert.equal(lights, 6, '2 luces principales + 4 antorchas sin sombra');
+  assert.equal(shadowLights, 1, 'solo el sol proyecta sombra');
   const gated = world.walls.find(w => w.userData.kind === 'landward');
   assert.equal(roles(gated, 'gate-leaf').length, 2, 'la puerta debe estar en el muro terrestre');
 });

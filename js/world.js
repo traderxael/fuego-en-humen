@@ -50,8 +50,15 @@ var buildWorld = (function () {
 
     // --- Sea: plane beyond the beach (north, -Z) with transparency ---
     // Waterline at z = -45 so the landing beach (spawns at z -38..-43) is dry.
+    var seaGeo = new THREE.PlaneGeometry(300, 180, 32, 20);
+    var seaBaseZ = null;
+    if (seaGeo.attributes && seaGeo.attributes.position) {
+      var sPos = seaGeo.attributes.position;
+      seaBaseZ = new Float32Array(sPos.count);
+      for (var si = 0; si < sPos.count; si++) seaBaseZ[si] = sPos.getZ(si);
+    }
     var sea = new THREE.Mesh(
-      new THREE.PlaneGeometry(300, 180),
+      seaGeo,
       new THREE.MeshStandardMaterial({
         color: 0x2a6ea6,
         transparent: true,
@@ -204,6 +211,7 @@ var buildWorld = (function () {
 
     // --- Firing Banquettes (Banquetas de tiro tras el parapeto norte) ---
     var firingSteps = [];
+    var stepColliders = [];
     var stepXs = [-8, 0, 8];
     for (var fsi = 0; fsi < stepXs.length; fsi++) {
       if (typeof Models.makeFiringStep === 'function') {
@@ -212,6 +220,90 @@ var buildWorld = (function () {
         fort.add(step);
         firingSteps.push(step);
       }
+      stepColliders.push({
+        x: fort.position.x + stepXs[fsi],
+        y: 0.13,
+        z: fort.position.z - 12.4,
+        angle: 0,
+        length: 4.2,
+        thickness: 1.25,
+        height: 0.26,
+      });
+      stepColliders.push({
+        x: fort.position.x + stepXs[fsi],
+        y: 0.06,
+        z: fort.position.z - 11.45,
+        angle: 0,
+        pitch: -0.24,
+        length: 4.2,
+        thickness: 0.9,
+        height: 0.14,
+      });
+    }
+
+    // --- Fort Torches / Braziers (4 shadowless lights for dusk/night) ---
+    var torches = [];
+    var torchSpots = [
+      { x: -16, y: 1.3, z: -13.3 },
+      { x: 16, y: 1.3, z: -13.3 },
+      { x: -13, y: 0, z: 2.5 },
+      { x: 13, y: 0, z: 2.5 },
+    ];
+    for (var ti = 0; ti < torchSpots.length; ti++) {
+      var ts = torchSpots[ti];
+      var brazier = typeof Models.makeTorchBrazier === 'function' ? Models.makeTorchBrazier() : new THREE.Group();
+      brazier.position.set(ts.x, ts.y, ts.z);
+      fort.add(brazier);
+      var light = new THREE.PointLight(0xff8a30, 0, 24, 1.6);
+      light.castShadow = false;
+      light.position.set(ts.x, ts.y + 1.5, ts.z);
+      fort.add(light);
+      torches.push({
+        mesh: brazier,
+        flame: brazier.userData ? brazier.userData.flame : null,
+        light: light,
+        baseIntensity: 0,
+        phase: ti * 1.7,
+      });
+    }
+
+    // --- Progressive fort breach marks (hidden until integrity drops) ---
+    var breachMarks = [];
+    var breachCoords = [
+      { x: -10, y: 0.85, z: -14.75 },
+      { x: 10, y: 0.85, z: -14.75 },
+      { x: -3, y: 0.9, z: -14.75 },
+      { x: 4, y: 0.9, z: -14.75 },
+    ];
+    var breachMat = new THREE.MeshStandardMaterial({ color: 0x1b1512, roughness: 0.98 });
+    var breachGeo = new THREE.BoxGeometry(2.2, 0.95, 0.25);
+    for (var bi = 0; bi < breachCoords.length; bi++) {
+      var bm = new THREE.Mesh(breachGeo, breachMat);
+      bm.position.set(breachCoords[bi].x, breachCoords[bi].y, breachCoords[bi].z);
+      bm.visible = false;
+      fort.add(bm);
+      breachMarks.push(bm);
+    }
+    var fortDamageLevel = 0;
+    function setFortDamageState(integrity) {
+      var val = typeof integrity === 'number' ? integrity : 100;
+      fortDamageLevel = val <= 35 ? 2 : (val <= 70 ? 1 : 0);
+      var visibleCount = fortDamageLevel === 2 ? 4 : (fortDamageLevel === 1 ? 2 : 0);
+      for (var i = 0; i < breachMarks.length; i++) {
+        breachMarks[i].visible = i < visibleCount;
+      }
+    }
+    function getDamageSmokePoints() {
+      var pts = [];
+      var visibleCount = fortDamageLevel === 2 ? 4 : (fortDamageLevel === 1 ? 2 : 0);
+      for (var i = 0; i < visibleCount; i++) {
+        pts.push({
+          x: fort.position.x + breachCoords[i].x,
+          y: breachCoords[i].y + 0.45,
+          z: fort.position.z + breachCoords[i].z + 0.35,
+        });
+      }
+      return pts;
     }
 
     // --- Medical Aid Stations (Zonas de curación / botiquines) ---
@@ -245,6 +337,7 @@ var buildWorld = (function () {
     }
 
     // --- Dynamic Wave Atmosphere (Day -> Sunset -> Night -> Dawn -> Storm) ---
+    var currentAtmosphere = 'day';
     function setAtmosphereForWave(wave) {
       var w = wave || 1;
       var skyHex = 0x9fc7e8;
@@ -255,23 +348,33 @@ var buildWorld = (function () {
       var sunHex = 0xfff2d8;
       var sunInt = 1.1;
       var sunPos = [40, 60, -20];
+      var torchBase = 0;
+      currentAtmosphere = 'day';
 
       if (w >= 4 && w <= 6) {
+        currentAtmosphere = 'sunset';
         skyHex = 0xd47d58; fogHex = 0xc97b5b;
         hemiSky = 0xffb88c; hemiGround = 0x7d583c; hemiInt = 0.78;
         sunHex = 0xff9254; sunInt = 1.05; sunPos = [-55, 22, -40];
+        torchBase = 1.4;
       } else if (w === 7) {
+        currentAtmosphere = 'night';
         skyHex = 0x162238; fogHex = 0x1a2942;
         hemiSky = 0x3b5885; hemiGround = 0x26211c; hemiInt = 0.55;
         sunHex = 0x9ab8e8; sunInt = 0.65; sunPos = [-30, 50, -35];
+        torchBase = 2.8;
       } else if (w === 8) {
+        currentAtmosphere = 'dawn';
         skyHex = 0x8fa3c7; fogHex = 0x9ca7c4;
         hemiSky = 0xd6d2ea; hemiGround = 0x8f7e66; hemiInt = 0.75;
         sunHex = 0xffcaa6; sunInt = 0.95; sunPos = [60, 20, -25];
+        torchBase = 1.1;
       } else if (w >= 9) {
+        currentAtmosphere = 'storm';
         skyHex = 0x627385; fogHex = 0x69798a;
         hemiSky = 0x9eb0c2; hemiGround = 0x6e604f; hemiInt = 0.72;
         sunHex = 0xffe4c4; sunInt = 0.9; sunPos = [35, 45, -20];
+        torchBase = 1.25;
       }
 
       if (scene.background && scene.background.setHex) scene.background.setHex(skyHex);
@@ -286,6 +389,14 @@ var buildWorld = (function () {
         sun.intensity = sunInt;
         sun.position.set(sunPos[0], sunPos[1], sunPos[2]);
       }
+      for (var tli = 0; tli < torches.length; tli++) {
+        torches[tli].baseIntensity = torchBase;
+        torches[tli].light.intensity = torchBase;
+        if (torches[tli].flame) torches[tli].flame.visible = torchBase > 0 || fortDamageLevel > 0;
+      }
+    }
+    function getAtmosphere() {
+      return currentAtmosphere;
     }
 
     // --- Ships: 3 anchored offshore beyond the beach ---
@@ -360,6 +471,45 @@ var buildWorld = (function () {
       var dt = typeof b === 'number' ? a : 0.016;
       var t = typeof b === 'number' ? b : (typeof a === 'number' ? a : 0);
 
+      // Animated sea waves
+      if (seaBaseZ && sea.geometry && sea.geometry.attributes && sea.geometry.attributes.position) {
+        var seaPos = sea.geometry.attributes.position;
+        for (var wi = 0; wi < seaPos.count; wi++) {
+          var wx = seaPos.getX(wi);
+          var wy = seaPos.getY(wi);
+          seaPos.setZ(wi, seaBaseZ[wi] + Math.sin(wx * 0.08 + t * 1.4) * 0.22 + Math.cos(wy * 0.11 + t * 1.1) * 0.16);
+        }
+        seaPos.needsUpdate = true;
+      }
+
+      // Rocking fleet (British ships, Nemesis steamer, Qing war junks)
+      for (var si2 = 0; si2 < ships.length; si2++) {
+        var sh = ships[si2];
+        sh.position.y = (sh.userData.baseY || -0.5) + Math.sin(t * 0.8 + si2 * 1.3) * 0.18;
+        sh.rotation.z = Math.sin(t * 0.65 + si2) * 0.028;
+        sh.rotation.x = Math.cos(t * 0.55 + si2 * 0.7) * 0.016;
+      }
+      for (var sti = 0; sti < steamers.length; sti++) {
+        var st = steamers[sti];
+        st.position.y = -0.35 + Math.sin(t * 1.05 + sti) * 0.14;
+        st.rotation.z = Math.sin(t * 0.8 + sti) * 0.022;
+      }
+      for (var ji = 0; ji < junks.length; ji++) {
+        var jk = junks[ji];
+        jk.position.y = -0.3 + Math.sin(t * 0.95 + ji * 1.7) * 0.15;
+        jk.rotation.z = Math.sin(t * 0.72 + ji * 1.1) * 0.032;
+      }
+
+      // Torch flicker
+      for (var ti2 = 0; ti2 < torches.length; ti2++) {
+        var tr = torches[ti2];
+        var fFlicker = 0.88 + 0.12 * Math.sin(t * 9.5 + tr.phase) * Math.cos(t * 5.2 + tr.phase);
+        if (tr.baseIntensity > 0) tr.light.intensity = tr.baseIntensity * fFlicker;
+        if (tr.flame) {
+          tr.flame.scale.set(0.95 + 0.08 * fFlicker, 0.85 + 0.3 * fFlicker, 0.95 + 0.08 * fFlicker);
+        }
+      }
+
       for (var i = 0; i < fireRafts.length; i++) {
         var raft = fireRafts[i];
         raft.mesh.position.y = raft.baseY + Math.sin(t * 0.9 + raft.phase) * 0.06;
@@ -408,9 +558,14 @@ var buildWorld = (function () {
       jingals: jingals,
       flags: flags,
       firingSteps: firingSteps,
+      stepColliders: stepColliders,
+      torches: torches,
       medicalStations: medicalStations,
       ladders: ladders,
       setAtmosphereForWave: setAtmosphereForWave,
+      getAtmosphere: getAtmosphere,
+      setFortDamageState: setFortDamageState,
+      getDamageSmokePoints: getDamageSmokePoints,
       update: update,
       cannons: cannons,
       colliders: colliders,

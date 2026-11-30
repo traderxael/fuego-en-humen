@@ -8,6 +8,8 @@ var Models = (function () {
   var qingClips = null;
   var commanderTemplate = null;
   var commanderClips = null;
+  var trabucoTemplate = null;
+  var cannonTemplate = null;
 
   function mat(color) {
     return new THREE.MeshStandardMaterial({ color: color, roughness: 0.9, metalness: 0.0 });
@@ -321,6 +323,88 @@ var Models = (function () {
 
   function hasCommanderModel() {
     return !!commanderTemplate;
+  }
+
+  function loadHeroModels(trabucoUrl, cannonUrl, onReady) {
+    if (typeof THREE === 'undefined' || !THREE.GLTFLoader) {
+      if (typeof onReady === 'function') onReady();
+      return false;
+    }
+    var pending = (trabucoUrl ? 1 : 0) + (cannonUrl ? 1 : 0);
+    if (!pending) {
+      if (typeof onReady === 'function') onReady();
+      return false;
+    }
+    function step() {
+      pending--;
+      if (pending <= 0 && typeof onReady === 'function') onReady();
+    }
+    var loader = new THREE.GLTFLoader();
+    if (trabucoUrl) {
+      loader.load(trabucoUrl, function (gltf) {
+        if (gltf && gltf.scene) {
+          gltf.scene.traverse(function (n) {
+            if (n.isMesh) {
+              n.castShadow = false;
+              n.receiveShadow = true;
+            }
+          });
+          trabucoTemplate = gltf.scene;
+        }
+        step();
+      }, undefined, function () { step(); });
+    }
+    if (cannonUrl) {
+      loader.load(cannonUrl, function (gltf) {
+        if (gltf && gltf.scene) {
+          gltf.scene.traverse(function (n) {
+            if (n.isMesh) {
+              n.castShadow = true;
+              n.receiveShadow = true;
+            }
+          });
+          cannonTemplate = gltf.scene;
+        }
+        step();
+      }, undefined, function () { step(); });
+    }
+    return true;
+  }
+
+  function makeTrabuco() {
+    if (trabucoTemplate) {
+      var clone = trabucoTemplate.clone(true);
+      clone.userData = { type: 'trabuco', glb: true };
+      return clone;
+    }
+    var g = new THREE.Group();
+    var trWoodMat = new THREE.MeshStandardMaterial({ color: 0x4b2e1b, roughness: 0.78 });
+    var trBronzeMat = new THREE.MeshStandardMaterial({ color: 0xb68b3e, roughness: 0.34, metalness: 0.78 });
+    var trIronMat = new THREE.MeshStandardMaterial({ color: 0x2f3136, roughness: 0.45, metalness: 0.8 });
+    var trStock = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.11, 0.46), trWoodMat);
+    trStock.position.set(0, -0.025, 0.16);
+    var trBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.032, 0.48, 12), trBronzeMat);
+    trBarrel.rotation.x = Math.PI / 2;
+    trBarrel.position.set(0, 0.02, -0.18);
+    var trBell = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.036, 0.18, 14), trBronzeMat);
+    trBell.rotation.x = Math.PI / 2;
+    trBell.position.set(0, 0.02, -0.50);
+    var trBand = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.035, 12), trIronMat);
+    trBand.rotation.x = Math.PI / 2;
+    trBand.position.set(0, 0.02, -0.04);
+    g.add(trStock, trBarrel, trBell, trBand);
+    g.userData = { type: 'trabuco', glb: false };
+    return g;
+  }
+
+  function upgradeCannonVisual(cannon) {
+    if (!cannonTemplate || !cannon || !cannon.userData || !cannon.userData.recoilPivot) return false;
+    var pivot = cannon.userData.recoilPivot;
+    while (pivot.children.length > 0) pivot.remove(pivot.children[0]);
+    var clone = cannonTemplate.clone(true);
+    pivot.add(clone);
+    cannon.userData.glb = true;
+    return true;
   }
 
   function cloneRiggedTemplate(template, clips, typeName) {
@@ -1036,6 +1120,7 @@ var Models = (function () {
         }
       },
     };
+    if (cannonTemplate) upgradeCannonVisual(g);
     return g;
   }
 
@@ -1205,6 +1290,51 @@ var Models = (function () {
     return t;
   }
 
+  function makeTorchBrazier() {
+    var g = new THREE.Group();
+    var ironMat = new THREE.MeshStandardMaterial({ color: 0x26262a, roughness: 0.65, metalness: 0.72 });
+    var bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.30, 0.16, 0.22, 10), ironMat);
+    bowl.position.y = 1.05;
+    g.add(bowl);
+    var stand = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.08, 1.0, 8), ironMat);
+    stand.position.y = 0.5;
+    g.add(stand);
+    var base = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.30, 0.08, 10), ironMat);
+    base.position.y = 0.04;
+    g.add(base);
+    var emberMat = new THREE.MeshStandardMaterial({
+      color: 0xff6e1a,
+      emissive: 0xff5a00,
+      emissiveIntensity: 1.8,
+      roughness: 0.4,
+    });
+    var flame = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.42, 8), emberMat);
+    flame.position.y = 1.32;
+    g.add(flame);
+    g.userData = { type: 'torch-brazier', flame: flame };
+    return g;
+  }
+
+  function makeRocketeerPack() {
+    var g = new THREE.Group();
+    var woodMat = new THREE.MeshStandardMaterial({ color: 0x5c3e24, roughness: 0.85 });
+    var brassMat = new THREE.MeshStandardMaterial({ color: 0xb68b3e, roughness: 0.38, metalness: 0.78 });
+    var redMat = new THREE.MeshStandardMaterial({ color: 0x9c2820, roughness: 0.6 });
+    var rack = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.46, 0.14), woodMat);
+    g.add(rack);
+    for (var i = -1; i <= 1; i++) {
+      var tube = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.62, 8), brassMat);
+      tube.position.set(i * 0.095, 0.08, 0.02);
+      tube.rotation.x = -0.25;
+      var tip = new THREE.Mesh(new THREE.ConeGeometry(0.038, 0.11, 8), redMat);
+      tip.position.set(i * 0.095, 0.40, -0.06);
+      tip.rotation.x = -0.25;
+      g.add(tube, tip);
+    }
+    g.userData = { type: 'rocketeer-pack' };
+    return g;
+  }
+
   return {
     makeSteamer: makeSteamer,
     makeJunk: makeJunk,
@@ -1228,6 +1358,11 @@ var Models = (function () {
     hasCommanderModel: hasCommanderModel,
     loadBritishSoldierModel: loadBritishSoldierModel,
     loadQingSoldierModels: loadQingSoldierModels,
+    loadHeroModels: loadHeroModels,
+    makeTrabuco: makeTrabuco,
+    upgradeCannonVisual: upgradeCannonVisual,
+    makeTorchBrazier: makeTorchBrazier,
+    makeRocketeerPack: makeRocketeerPack,
     updateSoldierAnimation: updateSoldierAnimation,
     playSoldierDeath: playSoldierDeath,
     stopSoldierAnimation: stopSoldierAnimation,

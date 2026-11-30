@@ -48,6 +48,26 @@ var Effects = (function () {
     var shakeAmp = 0;
     var shakeTime = 0;
     var time = 0;
+    var quality = 'high';
+    var weatherAccum = 0;
+    var fireAccum = 0;
+
+    var muzzleLight = new THREE.PointLight(0xffb855, 0, 18, 2);
+    muzzleLight.castShadow = false;
+    scene.add(muzzleLight);
+    var muzzleLightLife = 0;
+    var muzzleLightMaxLife = 0.08;
+    var muzzleLightPeak = 0;
+
+    function triggerLight(point, colorHex, intensity, duration) {
+      if (!point) return;
+      muzzleLight.position.set(point.x, point.y + 0.15, point.z);
+      muzzleLight.color.setHex(colorHex || 0xffb855);
+      muzzleLightPeak = intensity || 2.5;
+      muzzleLight.intensity = muzzleLightPeak;
+      muzzleLightLife = duration || 0.08;
+      muzzleLightMaxLife = muzzleLightLife;
+    }
 
     function makeParticle(additive) {
       var material = new THREE.SpriteMaterial({
@@ -134,6 +154,12 @@ var Effects = (function () {
       shakeTime += dt;
       shakeAmp *= Math.exp(-4.5 * dt);
       if (shakeAmp < 0.001) shakeAmp = 0;
+      if (muzzleLightLife > 0) {
+        muzzleLightLife -= dt;
+        muzzleLight.intensity = muzzleLightLife > 0
+          ? muzzleLightPeak * (muzzleLightLife / Math.max(0.01, muzzleLightMaxLife))
+          : 0;
+      }
 
       var pools = [softPool, glowPool];
       for (var pi = 0; pi < pools.length; pi++) {
@@ -229,6 +255,7 @@ var Effects = (function () {
         );
       }
       if (big) addShake(0.18);
+      triggerLight(point, big ? 0xffa644 : 0xffd27a, big ? 3.8 : 2.2, big ? 0.11 : 0.07);
     }
 
     // --- Impacts (Sparks, debris and dust) ---
@@ -347,6 +374,7 @@ var Effects = (function () {
         );
       }
       addShake(0.6 * big * Math.max(0, 1 - dist / 45));
+      triggerLight(point, 0xff9438, 4.8 * big, 0.2);
       glow({
         x: point.x, y: point.y + 0.35, z: point.z,
         life: 0.16,
@@ -448,10 +476,13 @@ var Effects = (function () {
       var positions = new Float32Array(6);
       var geom = new THREE.BufferGeometry();
       geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      var trailColor = kind === 'rocket' ? 0xff6a1a
+        : (kind === 'jingal' ? 0xffe070
+          : (kind === 'cannon' ? 0xffb865 : 0xfff0c0));
       var mat = new THREE.LineBasicMaterial({
-        color: kind === 'cannon' ? 0xffb865 : 0xfff0c0,
+        color: trailColor,
         transparent: true,
-        opacity: kind === 'cannon' ? 0.5 : 0.8,
+        opacity: kind === 'rocket' ? 0.95 : (kind === 'jingal' ? 0.9 : (kind === 'cannon' ? 0.5 : 0.8)),
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       });
@@ -470,15 +501,28 @@ var Effects = (function () {
           positions[5] = b.z;
           geom.attributes.position.needsUpdate = true;
           line.visible = true;
-          if (kind === 'cannon' && time - lastSmoke > 0.045) {
+          if ((kind === 'cannon' || kind === 'rocket') && time - lastSmoke > (kind === 'rocket' ? 0.025 : 0.045)) {
             lastSmoke = time;
-            puff(b.x, b.y, b.z, (Math.random() - 0.5) * 0.2, 0.1, (Math.random() - 0.5) * 0.2, {
-              life: 0.7 + Math.random() * 0.5,
-              scale: 0.18,
-              grow: 1.1,
-              color: 0xbdb6aa,
-              opacity: 0.3,
+            puff(b.x, b.y, b.z, (Math.random() - 0.5) * 0.25, 0.12, (Math.random() - 0.5) * 0.25, {
+              life: kind === 'rocket' ? 0.9 : (0.7 + Math.random() * 0.5),
+              scale: kind === 'rocket' ? 0.22 : 0.18,
+              grow: 1.15,
+              color: kind === 'rocket' ? 0x9b9288 : 0xbdb6aa,
+              opacity: 0.34,
             });
+            if (kind === 'rocket') {
+              glow({
+                x: b.x, y: b.y, z: b.z,
+                vx: (Math.random() - 0.5) * 0.8,
+                vy: (Math.random() - 0.5) * 0.8,
+                vz: (Math.random() - 0.5) * 0.8,
+                life: 0.16,
+                scale: 0.24,
+                grow: 0.4,
+                color: 0xff9a33,
+                opacity: 0.9,
+              });
+            }
           }
         },
         dispose: function () {
@@ -487,6 +531,95 @@ var Effects = (function () {
           mat.dispose();
         },
       };
+    }
+
+    function fireColumn(point, dt) {
+      if (!point) return;
+      fireAccum += dt || 0.016;
+      var step = quality === 'low' ? 0.24 : (quality === 'medium' ? 0.14 : 0.09);
+      if (fireAccum < step) return;
+      fireAccum = 0;
+      glow({
+        x: point.x + (Math.random() - 0.5) * 0.45,
+        y: (point.y || 0.2) + 0.15,
+        z: point.z + (Math.random() - 0.5) * 0.45,
+        vx: (Math.random() - 0.5) * 0.35,
+        vy: 1.2 + Math.random() * 1.1,
+        vz: (Math.random() - 0.5) * 0.35,
+        life: 0.42 + Math.random() * 0.25,
+        scale: 0.35 + Math.random() * 0.25,
+        grow: 0.35,
+        color: Math.random() < 0.5 ? 0xff7722 : 0xffbb44,
+        opacity: 0.72,
+      });
+      puff(
+        point.x + (Math.random() - 0.5) * 0.4,
+        (point.y || 0.2) + 0.45,
+        point.z + (Math.random() - 0.5) * 0.4,
+        (Math.random() - 0.5) * 0.25,
+        0.9 + Math.random() * 0.5,
+        (Math.random() - 0.5) * 0.25,
+        {
+          life: 1.6 + Math.random() * 0.8,
+          scale: 0.38,
+          grow: 0.85,
+          gravity: -0.08,
+          color: 0x3b3630,
+          opacity: 0.26,
+        }
+      );
+    }
+
+    function weatherTick(dt, camPos, mode) {
+      if (!camPos || !mode || mode === 'day' || mode === 'dawn') return;
+      if (quality === 'low') return;
+      weatherAccum += dt || 0.016;
+      var interval = mode === 'storm'
+        ? (quality === 'medium' ? 0.08 : 0.04)
+        : (quality === 'medium' ? 0.18 : 0.10);
+      if (weatherAccum < interval) return;
+      weatherAccum = 0;
+
+      if (mode === 'storm') {
+        var drops = quality === 'medium' ? 2 : 4;
+        for (var i = 0; i < drops; i++) {
+          puff(
+            camPos.x + (Math.random() - 0.5) * 26,
+            camPos.y + 6 + Math.random() * 4,
+            camPos.z + (Math.random() - 0.5) * 26,
+            -1.4,
+            -14 - Math.random() * 4,
+            1.6,
+            {
+              life: 0.55,
+              scale: 0.06,
+              grow: 0,
+              drag: 0,
+              color: 0xbcd0e4,
+              opacity: 0.32,
+            }
+          );
+        }
+      } else if (mode === 'sunset' || mode === 'night') {
+        glow({
+          x: camPos.x + (Math.random() - 0.5) * 24,
+          y: 0.4 + Math.random() * 3.5,
+          z: camPos.z + (Math.random() - 0.5) * 24,
+          vx: (Math.random() - 0.5) * 0.6,
+          vy: 0.45 + Math.random() * 0.55,
+          vz: 0.35 + Math.random() * 0.45,
+          life: 1.6 + Math.random() * 1.2,
+          scale: 0.07 + Math.random() * 0.05,
+          grow: -0.02,
+          drag: 0.2,
+          color: 0xff9438,
+          opacity: 0.78,
+        });
+      }
+    }
+
+    function setQuality(q) {
+      if (q === 'low' || q === 'medium' || q === 'high') quality = q;
     }
 
     var ballGeom = new THREE.SphereGeometry(0.16, 8, 6);
@@ -544,6 +677,9 @@ var Effects = (function () {
       impact: impact,
       explosion: explosion,
       smoke: smoke,
+      fireColumn: fireColumn,
+      weatherTick: weatherTick,
+      setQuality: setQuality,
       trail: trail,
       cannonball: cannonball,
       removeCannonball: removeCannonball,
