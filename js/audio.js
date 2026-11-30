@@ -364,6 +364,38 @@ var sfx = (function () {
     } catch (e) { /* stay silent */ }
   }
 
+  // Humen bronze fort/temple bell toll: metallic clapper strike + long inharmonic partials.
+  function bellToll() {
+    var c = ready(); if (!c) return;
+    try {
+      var t = c.currentTime;
+      // Clapper strike transient
+      playNoise(c, t, { seconds: 0.06, filterType: 'bandpass', freq: 1450, freqEnd: 620, peak: 0.30, attack: 0.002, decay: 0.055, q: 2.2 });
+      // Resonant cast-bronze inharmonic partials (D3 hum, prime, minor-third tierce, quint, nominal, shimmer)
+      var partials = [
+        { freq: 146.83, peak: 0.28, decay: 3.8, detune: 0 },
+        { freq: 146.83, peak: 0.16, decay: 3.5, detune: 9 },
+        { freq: 293.66, peak: 0.22, decay: 3.0, detune: -4 },
+        { freq: 349.23, peak: 0.15, decay: 2.3, detune: 6 },
+        { freq: 440.00, peak: 0.11, decay: 1.8, detune: -7 },
+        { freq: 587.33, peak: 0.09, decay: 1.4, detune: 5 },
+        { freq: 880.00, peak: 0.045, decay: 0.85, detune: 11 },
+      ];
+      for (var i = 0; i < partials.length; i++) {
+        var p = partials[i];
+        playTone(c, t, {
+          type: 'sine',
+          freq: p.freq,
+          detune: p.detune,
+          seconds: p.decay,
+          peak: p.peak,
+          attack: 0.006,
+          decay: p.decay,
+        });
+      }
+    } catch (e) { /* stay silent */ }
+  }
+
   // Victory: major triad arpeggio (C4 E4 G4 C5).
   function victory() {
     var c = ready(); if (!c) return;
@@ -438,6 +470,7 @@ var sfx = (function () {
     parry: parry,
     activeReload: activeReload,
     rocketLaunch: rocketLaunch,
+    bellToll: bellToll,
     enemyShot: enemyShot,
     swish: swish,
     reload: reload,

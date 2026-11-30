@@ -12,6 +12,7 @@ Usage:
 
 import asyncio
 import os
+import sys
 import edge_tts
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -26,63 +27,63 @@ CLIPS = [
     # Briefing
     (
         "briefing", XU, "-6%", "-4Hz",
-        "Humen, mil ochocientos cuarenta y uno. Yo, Xu, vi arrojar el opio al mar en mil ochocientos treinta y nueve. Hoy regresa la escuadra inglesa para cobrarse con fuego. Tú estás en la muralla de Weiyuan.",
+        "Humen, febrero de mil ochocientos cuarenta y uno. Yo, Xu, vi disolver el opio con cal viva en junio de mil ochocientos treinta y nueve. Hoy vuelve la escuadra británica para forzar el río. Tú estás en la muralla de Weiyuan.",
     ),
 
-    # Cinematics: 1839 Opium Destruction
+    # Cinematics: 1839 Opium Destruction (3–25 June 1839)
     (
         "cine-1839-0", COMMANDER, "-6%", "-3Hz",
-        "Tres de junio de mil ochocientos treinta y nueve. Lin Zexu ordena abrir las cajas en la playa de Humen. Ni una sola caja regresará intacta al mar; que la cal viva y la marea borren este veneno de nuestras costas.",
+        "Tres de junio de mil ochocientos treinta y nueve. En la playa de Zhenkou, en Humen, el comisario Lin Zexu ordena disolver el opio confiscado con sal y cal viva. Ni una sola caja regresará intacta al mar.",
     ),
     (
         "cine-1839-1", XU, "-5%", "-4Hz",
-        "Durante veintitrés días, el opio mezclado con cal y sal se disuelve en las tres fosas de piedra hasta la marea baja. Más de mil toneladas ardieron y se hundieron ante la mirada de los comerciantes extranjeros.",
+        "Durante veintitrés días, del tres al veinticinco de junio, quinientos obreros disolvieron diecinueve mil ciento ochenta y siete cajas y dos mil ciento diecinueve sacos de opio: más de mil ciento cincuenta toneladas neutralizadas con cal viva ante testigos extranjeros.",
     ),
     (
         "cine-1839-2", CHEN, "-4%", "-2Hz",
-        "Desde el pabellón, el comisario vigiló cada carga. Meses después, Londres respondió con cañones y sus navíos tomaron los fuertes exteriores de Shajiao y Dajiao.",
+        "Desde el pabellón, el comisario vigiló cada carga. El siete de enero de mil ochocientos cuarenta y uno, el vapor de hierro Némesis debutó en Chuenpi destruyendo once juncos y tomando Shajiao y Dajiao.",
     ),
     (
         "cine-1839-3", XU, "-6%", "-4Hz",
-        "Veinte meses y veintitrés días separan la quema del opio del asalto a la bocana de Humen. Aquí comienza nuestra defensa en la batería de Weiyuan.",
+        "Veinte meses y veintitrés días separan la destrucción del opio del asalto final a la bocana de Humen. Rechazada la tregua de Chuenpi, la escuadra avanza hacia nuestra batería de Weiyuan.",
     ),
 
     # Cinematics: 23 Feb 1841 Squadron Forces the Bogue
     (
         "cine-squadron-0", CHEN, "-3%", "-2Hz",
-        "Veintitrés de febrero de mil ochocientos cuarenta y uno. Doce navíos británicos fuerzan la bocana contra treinta juncos chinos. El vapor de hierro Némesis embiste nuestra cadena del río.",
+        "Veintitrés de febrero de mil ochocientos cuarenta y uno. Doce buques británicos, encabezados por los navíos Blenheim y Melville y el vapor de hierro Némesis, fuerzan la bocana contra treinta juncos chinos.",
     ),
     (
         "cine-squadron-1", COMMANDER, "-5%", "-3Hz",
-        "Sus ruedas de paletas remontan la corriente sin viento y lanzan cohetes incendiarios sobre Anunghoy. ¡Asegurad las piezas de retaguardia!",
+        "Sin depender del viento, el Némesis remonta el paso posterior de Anunghoy con cohetes incendiarios e inutiliza ochenta piezas de la batería enmascarada sin sufrir una sola baja británica.",
     ),
 
     # Cinematics: 26 Feb 1841 Rear Assault & Guan Tianpei
     (
         "cine-assault-0", CHEN, "-2%", "-1Hz",
-        "Veintiséis de febrero de mil ochocientos cuarenta y uno, una y veinte de la tarde. Tras el bombardeo, los marines desembarcan y el portón de madera cede bajo los hachazos. ¡Cerrad la brecha en la puerta norte!",
+        "Veintiséis de febrero de mil ochocientos cuarenta y uno. A las once el Blenheim y el Melville abren fuego cerrado sobre Anunghoy; a la una y veinte el capitán Senhouse desembarca con trescientos marines y el portón cede.",
     ),
     (
         "cine-assault-1", XU, "-4%", "-4Hz",
-        "Mil treinta y siete hombres trepan por las escalas de bambú contra el granito mientras la artillería enemiga barre todo el parapeto.",
+        "A la una y media, mil treinta y siete soldados al mando del mayor Thomas Simson Pratt trepan las escalas contra el granito de Wangtong mientras la artillería naval barre el parapeto.",
     ),
     (
         "cine-assault-2", COMMANDER, "-7%", "-5Hz",
         "Lleva mi sello al emperador. Yo, Guan Tianpei, juré guardar estas baterías con mi vida; rendirse sería traición. No daré un paso atrás.",
     ),
 
-    # Cinematics: Afternoon of 26 Feb 1841 Fall & Bell
+    # Cinematics: 26–27 Feb 1841 Fall, HMS Blenheim Salute & Bell
     (
         "cine-fall-0", XU, "-6%", "-4Hz",
-        "Cayeron trescientas treinta y nueve piezas de artillería y mil trescientos defensores. Los cañones de bronce yacen clavados; la campana de Humen enmudece bajo otro pabellón.",
+        "Cayeron trescientas treinta y nueve piezas de artillería, más de quinientos defensores muertos o heridos y mil trescientos prisioneros frente a solo cinco heridos británicos. La campana de Humen enmudece bajo otro pabellón.",
     ),
     (
         "cine-fall-1", XU, "-6%", "-4Hz",
-        "Al día siguiente, la familia del almirante Guan Tianpei reclamó su cuerpo, y la fragata inglesa Blenheim lo despidió con una salva de honor minuto a minuto.",
+        "El veintisiete de febrero, la familia del almirante Guan Tianpei reclamó su cuerpo, y el navío de línea británico Blenheim, de setenta y cuatro cañones, lo despidió con una salva de honor minuto a minuto.",
     ),
     (
         "cine-fall-2", XU, "-6%", "-4Hz",
-        "Humen cayó ese día. Cantón se rindió en mayo y el Tratado de Nankín cerró la guerra, pero la memoria de quienes resistieron en la piedra permanece intacta.",
+        "Cantón pagó seis millones de dólares de rescate en mayo de mil ochocientos cuarenta y uno. El veintinueve de agosto de mil ochocientos cuarenta y dos, el Tratado de Nankín cedió Hong Kong y abrió cinco puertos, pero la memoria de Humen permanece en la piedra.",
     ),
 
     # Campaign Waves (1..10)
@@ -123,9 +124,11 @@ async def synth_one(sem, key, voice, rate, pitch, text):
 
 async def main():
     os.makedirs(OUT_DIR, exist_ok=True)
+    only = set(sys.argv[1:])
+    targets = [c for c in CLIPS if not only or c[0] in only]
     sem = asyncio.Semaphore(5)
-    await asyncio.gather(*(synth_one(sem, *item) for item in CLIPS))
-    print(f"ALL {len(CLIPS)} VOICE CLIPS GENERATED IN {OUT_DIR}")
+    await asyncio.gather(*(synth_one(sem, *item) for item in targets))
+    print(f"BUILT {len(targets)} VOICE CLIPS IN {OUT_DIR}")
 
 
 if __name__ == "__main__":

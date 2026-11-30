@@ -326,6 +326,9 @@
           || (shot && shot.caption && shot.caption.text);
         if (spoken || (shot && shot.voiceKey)) narrate(spoken, shot ? shot.voiceKey : null);
       },
+      onCue: function (cue) {
+        if (cue && cue.audio) sfxCall(cue.audio);
+      },
       onEnd: function () {
         try { if (typeof Voice !== 'undefined' && Voice && typeof Voice.stop === 'function') Voice.stop(); } catch (e) { }
         setWorldVisible(true);
@@ -669,11 +672,20 @@
     }
   }
   window.addEventListener('keydown', handleCinematicKey, true);
-  // While a cinematic owns the screen, clicks advance/confirm it cleanly without
-  // reaching the canvas (whose click handler requests pointer lock).
+  // While a cinematic owns the screen, clicks advance/confirm or trigger the
+  // explicit Skip / Next buttons without reaching the canvas (pointer lock).
   window.addEventListener('click', function (ev) {
     if (typeof Cinematics === 'undefined' || !Cinematics.isActive()) return;
     ev.stopPropagation();
+    var target = ev.target;
+    var isSkipBtn = target && (target.id === 'btn-cine-skip' || (target.closest && target.closest('#btn-cine-skip')));
+    if (isSkipBtn) {
+      if (Cinematics.skip()) {
+        setWorldVisible(true);
+        setViewmodelVisible(true);
+      }
+      return;
+    }
     if (Cinematics.advanceOrConfirm() && !Cinematics.isActive()) {
       setWorldVisible(true);
       setViewmodelVisible(true);
@@ -691,7 +703,10 @@
   if (typeof Models.loadQingSoldierModels === 'function') {
     Models.loadQingSoldierModels(
       'assets/models/qing-soldier-rigged.glb',
-      'assets/models/guan-tianpei-rigged.glb'
+      'assets/models/guan-tianpei-rigged.glb',
+      function () {
+        if (allies && typeof allies.refreshVisuals === 'function') allies.refreshVisuals();
+      }
     );
   }
   if (typeof Models.loadHeroModels === 'function') {

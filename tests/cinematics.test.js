@@ -13,6 +13,7 @@ const Scenes = require('../js/story/scenes');
 global.Scenes = Scenes;
 const Cinematics = require('../js/story/cinematics');
 const { Voice } = require('../js/voice');
+const { sfx } = require('../js/audio');
 
 const ROOT = path.join(__dirname, '..');
 const CINE_DIR = path.join(ROOT, 'assets', 'models', 'cinematics');
@@ -267,7 +268,76 @@ test('Neural Spanish MP3 narration clips exist for briefing, cinematics, waves, 
       assert.ok(shot.voiceKey && Voice.AUDIO_CLIPS[shot.voiceKey], `${seqId} shot ${i} links valid voiceKey`);
       assert.strictEqual(typeof shot.narration, 'string', `${seqId} shot ${i} defines narration script`);
       assert.ok(shot.narration.length > 20, `${seqId} shot ${i} narration is substantive`);
-      assert.ok(shot.duration >= 9, `${seqId} shot ${i} duration covers spoken track`);
+      const mp3Bytes = fs.statSync(path.join(ROOT, Voice.AUDIO_CLIPS[shot.voiceKey])).size;
+      const estSec = (mp3Bytes * 8) / 48000;
+      assert.ok(shot.duration >= estSec + 0.5, `${seqId} shot ${i} duration (${shot.duration}s) covers MP3 track (~${estSec.toFixed(1)}s)`);
     }
   }
+});
+
+test('Cinematics grades and restores DirectionalLight & HemisphereLight, supports multi-keyframe camera roll, fires timed cues once, and exposes sfx.bellToll', () => {
+  assert.strictEqual(typeof sfx.bellToll, 'function', 'sfx.bellToll exported');
+  assert.doesNotThrow(() => sfx.bellToll(), 'sfx.bellToll is safe no-op in headless Node');
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x9fc7e8);
+  scene.fog = new THREE.Fog(0x9fc7e8, 60, 220);
+  const hemi = new THREE.HemisphereLight(0xcfe8ff, 0xe6cf9a, 0.85);
+  const sun = new THREE.DirectionalLight(0xfff2d8, 1.1);
+  sun.position.set(40, 60, -20);
+  scene.add(hemi);
+  scene.add(sun);
+  const camera = new THREE.PerspectiveCamera(75, 16 / 9, 0.1, 1000);
+
+  // Every sequence defines chapter metadata & lighting grading.
+  for (const id of ['humen-1839', 'humen-squadron', 'humen-assault', 'humen-fall']) {
+    const seq = Cinematics.SEQUENCES[id];
+    assert.ok(seq.kicker && seq.title && seq.subtitle, `${id} has title card metadata`);
+    assert.ok(seq.lighting && typeof seq.lighting.sunIntensity === 'number', `${id} defines lighting grade`);
+  }
+
+  // Multi-keyframe cameraState + roll interpolation check.
+  const sqShot1 = Cinematics.SEQUENCES['humen-squadron'].shots[1];
+  assert.ok(sqShot1.camera.length >= 3, 'squadron shot 1 uses 3+ camera keyframes');
+  const camMid = Cinematics.cameraState(sqShot1, 0.5);
+  assert.ok(Math.abs(camMid.pos[0] - (-15.5)) < 1e-4, 'cameraState hits middle keyframe cleanly');
+  assert.ok(Math.abs(camMid.roll - 0.005) < 1e-4, 'cameraState interpolates roll');
+
+  // Verify lighting grading apply/restore AND timed cues firing once per shot.
+  const cuesFired = [];
+  Cinematics.start('humen-fall', {
+    scene,
+    camera,
+    waitForInput: false,
+    onCue: (cue, shot, shotIdx) => cuesFired.push({ audio: cue.audio, shotIdx }),
+  });
+
+  const fallLight = Cinematics.SEQUENCES['humen-fall'].lighting;
+  assert.strictEqual(sun.color.getHex(), fallLight.sunColor, 'sun color graded for twilight');
+  assert.strictEqual(sun.intensity, fallLight.sunIntensity, 'sun intensity graded');
+  assert.strictEqual(hemi.color.getHex(), fallLight.hemiSky, 'hemi sky color graded');
+  assert.strictEqual(hemi.groundColor.getHex(), fallLight.hemiGround, 'hemi ground color graded');
+
+  // Step through shot 0 incrementally: two bellToll cues at 0.9s and 6.8s must fire once each.
+  Cinematics.update(0.5);
+  assert.strictEqual(cuesFired.length, 0, 'no cue before timestamp');
+  Cinematics.update(0.6); // t = 1.1s -> first bellToll
+  assert.strictEqual(cuesFired.length, 1);
+  assert.strictEqual(cuesFired[0].audio, 'bellToll');
+  Cinematics.update(1.0); // t = 2.1s -> no duplicate
+  assert.strictEqual(cuesFired.length, 1);
+  Cinematics.update(5.0); // t = 7.1s -> second bellToll
+  assert.strictEqual(cuesFired.length, 2);
+  assert.strictEqual(cuesFired[1].audio, 'bellToll');
+
+  // Skip restores exact original daylight rig!
+  Cinematics.skip();
+  assert.strictEqual(sun.color.getHex(), 0xfff2d8, 'sun color restored after skip');
+  assert.strictEqual(sun.intensity, 1.1, 'sun intensity restored after skip');
+  assert.strictEqual(sun.position.x, 40, 'sun position.x restored after skip');
+  assert.strictEqual(sun.position.y, 60, 'sun position.y restored after skip');
+  assert.strictEqual(sun.position.z, -20, 'sun position.z restored after skip');
+  assert.strictEqual(hemi.color.getHex(), 0xcfe8ff, 'hemi sky restored after skip');
+  assert.strictEqual(hemi.groundColor.getHex(), 0xe6cf9a, 'hemi ground restored after skip');
+  assert.strictEqual(hemi.intensity, 0.85, 'hemi intensity restored after skip');
 });

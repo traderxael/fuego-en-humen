@@ -28,7 +28,7 @@ var DIALOGUES = (function () {
     // TTS hints consumed by js/voice.js. No audio assets needed.
     tts: { lang: 'es-ES', rate: 0.92, pitch: 0.85, volume: 1.0 },
     lines: {
-      briefing: 'Humen, mil ochocientos cuarenta y uno. Yo, Xu, vi arrojar el opio al mar en mil ochocientos treinta y nueve. Hoy vuelve la escuadra inglesa a cobrarse. Tú estás en la muralla.',
+      briefing: 'Humen, febrero de mil ochocientos cuarenta y uno. Yo, Xu, vi disolver el opio con cal viva en junio de mil ochocientos treinta y nueve. Hoy vuelve la escuadra británica para forzar el río. Tú estás en la muralla.',
       wave1: 'La primera balsa toca la arena. Los casacas rojas marchan paso doble.',
       wave2: 'La segunda ola trae cañones. La piedra aprenderá a temblar.',
       wave3: 'La tercera fila asalta el parapeto con escalas. Si cae la muralla, cae el río.',
@@ -66,7 +66,7 @@ var DIALOGUES = (function () {
       toast: 'Fase 3 — El asalto a la muralla.',
       lines: [
         { who: 'Comandante Guan', text: 'Esta es la brecha. Si cae la muralla, cae Humen.' },
-        { who: 'Mayor Gough', text: 'Cierre lento. Gana quien no se rompe antes.' },
+        { who: 'Mayor Pratt', text: 'Cierre lento. Gana quien no se rompe antes.' },
       ],
       clear: 'Asalto repelido. Los navíos lanzan más pinazas.',
     },
@@ -101,7 +101,7 @@ var DIALOGUES = (function () {
       title: 'El fuerte ha sido tomado por los británicos.',
       lines: [
         { who: 'Comandante Guan', text: 'No hay tierra que aguante esto.' },
-        { who: 'Mayor Gough', text: 'Anotad: Humen, 1841.' },
+        { who: 'Mayor Pratt', text: 'Anotad: Humen, 26 de febrero de 1841.' },
         { who: 'Wei', text: 'Se fue el río…' },
       ],
     },

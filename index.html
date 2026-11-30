@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Fuego en Humen</title>
   <meta name="description"
-    content="FPS de navegador: defiende los fuertes de Humen (1841). Mosquete, sable, 3 oleadas. Música: Al otro lado del río." />
+    content="FPS histórico 3D de navegador: defiende los fuertes de Humen (23–26 de febrero de 1841). Mosquete, sable, trabuco y 10 fases. Música: Al otro lado del río." />
   <link rel="icon"
     href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ctext y='24' font-size='24'%3E%F0%9F%94%A5%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="css/style.css" />
@@ -75,16 +75,33 @@
     </div>
   </div>
 
-  <!-- Cinematics: letterbox, historical cards, progress bar and subtitles -->
+  <!-- Cinematics: letterbox, vignette, fade curtain, title card, historical cards, progress bar and subtitles -->
   <div id="cinematic" aria-hidden="true">
-    <div class="cine-bar cine-top"></div>
+    <div id="cine-vignette" aria-hidden="true"></div>
+    <div id="cine-fade" aria-hidden="true"></div>
+    <div class="cine-bar cine-top">
+      <div id="cine-top-meta">
+        <span id="cine-seq-kicker"></span>
+        <span id="cine-seq-title"></span>
+      </div>
+    </div>
+    <div id="cine-title-card" class="hidden" aria-hidden="true">
+      <div class="cine-title-kicker"></div>
+      <div class="cine-title-main"></div>
+      <div class="cine-title-rule"></div>
+      <div class="cine-title-sub"></div>
+    </div>
     <div class="cine-bar cine-bottom">
       <div id="cine-hud">
         <span id="cine-step">Plano 1 / 4</span>
         <div id="cine-progress">
           <div id="cine-progress-fill"></div>
+          <div id="cine-progress-ticks"></div>
         </div>
-        <span id="cine-skip-hint">Clic / Espacio: siguiente plano · Esc: saltar</span>
+        <div class="cine-controls">
+          <button id="btn-cine-next" type="button" class="cine-ctrl-btn">Siguiente ▸</button>
+          <button id="btn-cine-skip" type="button" class="cine-ctrl-btn cine-ctrl-skip">Saltar [Esc]</button>
+        </div>
       </div>
     </div>
     <div id="cine-caption" class="hidden">
@@ -186,7 +203,7 @@
       <div class="cine-reel" aria-label="Cinemáticas históricas 3D (Blender)">
         <span class="cine-reel-label">Cinemáticas históricas 3D (Blender)</span>
         <div class="cine-reel-buttons">
-          <button type="button" class="cine-reel-btn" data-cine="humen-1839">1839 · Quema del opio</button>
+          <button type="button" class="cine-reel-btn" data-cine="humen-1839">1839 · Destrucción del opio</button>
           <button type="button" class="cine-reel-btn" data-cine="humen-squadron">23 feb · Escuadra y Nemesis</button>
           <button type="button" class="cine-reel-btn" data-cine="humen-assault">26 feb · Asalto y Guan Tianpei</button>
           <button type="button" class="cine-reel-btn" data-cine="humen-fall">Tarde · Campana de Humen</button>
