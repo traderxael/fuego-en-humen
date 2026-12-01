@@ -17,6 +17,44 @@ var sfx = (function () {
   var master = null;
   var unlocked = false;
   var seaStarted = false;
+  var listenerPos = { x: 0, y: 1.7, z: 24 };
+  var listenerYaw = 0;
+
+  function setListener(pos, yaw) {
+    if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.z)) {
+      listenerPos.x = pos.x;
+      listenerPos.y = Number.isFinite(pos.y) ? pos.y : 1.7;
+      listenerPos.z = pos.z;
+    }
+    if (typeof yaw === 'number' && Number.isFinite(yaw)) {
+      listenerYaw = yaw;
+    }
+  }
+
+  function spatialDest(c, originPos) {
+    if (!originPos || !Number.isFinite(originPos.x) || !Number.isFinite(originPos.z)) {
+      return master;
+    }
+    var dx = originPos.x - listenerPos.x;
+    var dz = originPos.z - listenerPos.z;
+    var dist = Math.hypot(dx, dz);
+    var atten = 1 / (1 + Math.max(0, dist - 8) * 0.032);
+    atten = Math.max(0.14, Math.min(1.0, atten));
+    var g = c.createGain();
+    g.gain.value = atten;
+    if (typeof c.createStereoPanner === 'function') {
+      var rightX = Math.cos(listenerYaw);
+      var rightZ = -Math.sin(listenerYaw);
+      var panVal = (dx * rightX + dz * rightZ) / Math.max(8, dist);
+      var panner = c.createStereoPanner();
+      panner.pan.value = Math.max(-0.92, Math.min(0.92, panVal));
+      g.connect(panner);
+      panner.connect(master);
+    } else {
+      g.connect(master);
+    }
+    return g;
+  }
 
   // --- Music: "Al otro lado del río" (assets/audio/al_otro_lado_del_rio.mp3) ---
   var MUSIC_URL = 'assets/audio/al_otro_lado_del_rio.mp3';
@@ -138,7 +176,7 @@ var sfx = (function () {
     filter.frequency.setValueAtTime(opts.freq || 800, t0);
     if (opts.freqEnd) filter.frequency.exponentialRampToValueAtTime(opts.freqEnd, t0 + (opts.seconds || 0.3));
     filter.Q.value = opts.q || 0.8;
-    var g = envelope(c, master, t0, opts.peak || 0.5, opts.attack || 0.005, opts.decay || opts.seconds || 0.2);
+    var g = envelope(c, opts.dest || master, t0, opts.peak || 0.5, opts.attack || 0.005, opts.decay || opts.seconds || 0.2);
     src.connect(filter);
     filter.connect(g);
     src.start(t0);
@@ -151,7 +189,7 @@ var sfx = (function () {
     osc.frequency.setValueAtTime(opts.freq || 440, t0);
     if (opts.freqEnd) osc.frequency.exponentialRampToValueAtTime(opts.freqEnd, t0 + (opts.glide || opts.seconds || 0.2));
     if (opts.detune) osc.detune.value = opts.detune;
-    var g = envelope(c, master, t0, opts.peak || 0.3, opts.attack || 0.01, opts.decay || opts.seconds || 0.2);
+    var g = envelope(c, opts.dest || master, t0, opts.peak || 0.3, opts.attack || 0.01, opts.decay || opts.seconds || 0.2);
     osc.connect(g);
     osc.start(t0);
     osc.stop(t0 + (opts.seconds || 0.2) + 0.1);
@@ -178,16 +216,17 @@ var sfx = (function () {
     } catch (e) { /* stay silent */ }
   }
 
-  // Enemy fire: same shape, much softer.
-  function enemyShot() {
+  // Enemy fire: same shape, much softer, spatially panned when originPos is supplied.
+  function enemyShot(originPos) {
     var c = ready(); if (!c) return;
     try {
       var t = c.currentTime;
-      playNoise(c, t, { seconds: 0.16, filterType: 'lowpass', freq: 850, freqEnd: 160, peak: 0.28, attack: 0.004, decay: 0.15, q: 0.6 });
-      playTone(c, t, { type: 'square', freq: 130, freqEnd: 55, glide: 0.12, seconds: 0.12, peak: 0.12, attack: 0.003, decay: 0.12 });
-      playTone(c, t, { type: 'sine', freq: 58, freqEnd: 26, glide: 0.18, seconds: 0.18, peak: 0.25, attack: 0.003, decay: 0.17 });
+      var dest = spatialDest(c, originPos);
+      playNoise(c, t, { dest: dest, seconds: 0.16, filterType: 'lowpass', freq: 850, freqEnd: 160, peak: 0.28, attack: 0.004, decay: 0.15, q: 0.6 });
+      playTone(c, t, { dest: dest, type: 'square', freq: 130, freqEnd: 55, glide: 0.12, seconds: 0.12, peak: 0.12, attack: 0.003, decay: 0.12 });
+      playTone(c, t, { dest: dest, type: 'sine', freq: 58, freqEnd: 26, glide: 0.18, seconds: 0.18, peak: 0.25, attack: 0.003, decay: 0.17 });
       // Soft distant reflection
-      playNoise(c, t + 0.2, { seconds: 0.22, filterType: 'lowpass', freq: 400, freqEnd: 100, peak: 0.08, attack: 0.03, decay: 0.18 });
+      playNoise(c, t + 0.2, { dest: dest, seconds: 0.22, filterType: 'lowpass', freq: 400, freqEnd: 100, peak: 0.08, attack: 0.03, decay: 0.18 });
     } catch (e) { /* stay silent */ }
   }
 
@@ -265,29 +304,31 @@ var sfx = (function () {
   }
 
   // Fort / enemy cannon: deep boom with a long low rumble and coastal echoes.
-  function cannon() {
+  function cannon(originPos) {
     var c = ready(); if (!c) return;
     try {
       var t = c.currentTime;
+      var dest = spatialDest(c, originPos);
       // 1. Primary detonation
-      playNoise(c, t, { seconds: 0.7, filterType: 'lowpass', freq: 520, freqEnd: 55, peak: 0.95, attack: 0.004, decay: 0.65, q: 0.9 });
+      playNoise(c, t, { dest: dest, seconds: 0.7, filterType: 'lowpass', freq: 520, freqEnd: 55, peak: 0.95, attack: 0.004, decay: 0.65, q: 0.9 });
       // 2. Sub-bass seismic boom
-      playTone(c, t, { type: 'sine', freq: 56, freqEnd: 18, glide: 0.75, seconds: 0.8, peak: 0.85, attack: 0.005, decay: 0.75 });
-      playTone(c, t, { type: 'square', freq: 110, freqEnd: 35, glide: 0.35, seconds: 0.38, peak: 0.3, attack: 0.004, decay: 0.35 });
+      playTone(c, t, { dest: dest, type: 'sine', freq: 56, freqEnd: 18, glide: 0.75, seconds: 0.8, peak: 0.85, attack: 0.005, decay: 0.75 });
+      playTone(c, t, { dest: dest, type: 'square', freq: 110, freqEnd: 35, glide: 0.35, seconds: 0.38, peak: 0.3, attack: 0.004, decay: 0.35 });
       // 3. Reverberation rolling across Anunghoy cliffs and the Pearl River
-      playNoise(c, t + 0.22, { seconds: 0.5, filterType: 'lowpass', freq: 350, freqEnd: 60, peak: 0.45, attack: 0.025, decay: 0.45 });
-      playNoise(c, t + 0.52, { seconds: 0.7, filterType: 'lowpass', freq: 240, freqEnd: 45, peak: 0.28, attack: 0.04, decay: 0.65 });
-      playTone(c, t + 0.9, { type: 'sine', freq: 36, freqEnd: 16, glide: 0.7, seconds: 0.75, peak: 0.18, attack: 0.05, decay: 0.7 });
+      playNoise(c, t + 0.22, { dest: dest, seconds: 0.5, filterType: 'lowpass', freq: 350, freqEnd: 60, peak: 0.45, attack: 0.025, decay: 0.45 });
+      playNoise(c, t + 0.52, { dest: dest, seconds: 0.7, filterType: 'lowpass', freq: 240, freqEnd: 45, peak: 0.28, attack: 0.04, decay: 0.65 });
+      playTone(c, t + 0.9, { dest: dest, type: 'sine', freq: 36, freqEnd: 16, glide: 0.7, seconds: 0.75, peak: 0.18, attack: 0.05, decay: 0.7 });
     } catch (e) { /* stay silent */ }
   }
 
   // Cannonball impact: bigger, dirtier rumble than the shot.
-  function explosion() {
+  function explosion(originPos) {
     var c = ready(); if (!c) return;
     try {
       var t = c.currentTime;
-      playNoise(c, t, { seconds: 0.9, filterType: 'lowpass', freq: 260, freqEnd: 45, peak: 0.65, attack: 0.005, decay: 0.85, q: 0.7 });
-      playTone(c, t, { type: 'sine', freq: 52, freqEnd: 22, glide: 0.7, seconds: 0.8, peak: 0.4, attack: 0.004, decay: 0.75 });
+      var dest = spatialDest(c, originPos);
+      playNoise(c, t, { dest: dest, seconds: 0.9, filterType: 'lowpass', freq: 260, freqEnd: 45, peak: 0.65, attack: 0.005, decay: 0.85, q: 0.7 });
+      playTone(c, t, { dest: dest, type: 'sine', freq: 52, freqEnd: 22, glide: 0.7, seconds: 0.8, peak: 0.4, attack: 0.004, decay: 0.75 });
     } catch (e) { /* stay silent */ }
   }
 
@@ -355,12 +396,88 @@ var sfx = (function () {
   }
 
   // Congreve rocket launch hiss.
-  function rocketLaunch() {
+  function rocketLaunch(originPos) {
     var c = ready(); if (!c) return;
     try {
       var t = c.currentTime;
-      playNoise(c, t, { seconds: 0.65, filterType: 'bandpass', freq: 1200, freqEnd: 2800, peak: 0.36, attack: 0.04, decay: 0.58, q: 1.5 });
-      playTone(c, t, { type: 'sawtooth', freq: 240, freqEnd: 520, glide: 0.45, seconds: 0.48, peak: 0.14, attack: 0.03, decay: 0.42 });
+      var dest = spatialDest(c, originPos);
+      playNoise(c, t, { dest: dest, seconds: 0.65, filterType: 'bandpass', freq: 1200, freqEnd: 2800, peak: 0.36, attack: 0.04, decay: 0.58, q: 1.5 });
+      playTone(c, t, { dest: dest, type: 'sawtooth', freq: 240, freqEnd: 520, glide: 0.45, seconds: 0.48, peak: 0.14, attack: 0.03, decay: 0.42 });
+    } catch (e) { /* stay silent */ }
+  }
+
+  // Near-miss musket ball Doppler whiz past player's head.
+  function bulletWhiz(originPos) {
+    var c = ready(); if (!c) return;
+    try {
+      var t = c.currentTime;
+      var dest = spatialDest(c, originPos);
+      playNoise(c, t, { dest: dest, seconds: 0.16, filterType: 'bandpass', freq: 2600, freqEnd: 620, peak: 0.28, attack: 0.015, decay: 0.14, q: 3.4 });
+      playTone(c, t, { dest: dest, type: 'sine', freq: 1750, freqEnd: 520, glide: 0.14, seconds: 0.15, peak: 0.12, attack: 0.01, decay: 0.13 });
+    } catch (e) { /* stay silent */ }
+  }
+
+  // British officer brass bugle call on tactical assault / volley orders.
+  function bugleCall(originPos) {
+    var c = ready(); if (!c) return;
+    try {
+      var t = c.currentTime;
+      var dest = spatialDest(c, originPos);
+      var notes = [
+        { f: 523.25, off: 0.00, dur: 0.14 },
+        { f: 659.25, off: 0.15, dur: 0.14 },
+        { f: 783.99, off: 0.30, dur: 0.16 },
+        { f: 1046.5, off: 0.48, dur: 0.42 },
+      ];
+      for (var i = 0; i < notes.length; i++) {
+        var n = notes[i];
+        playTone(c, t + n.off, { dest: dest, type: 'sawtooth', freq: n.f, seconds: n.dur, peak: 0.14, attack: 0.015, decay: n.dur * 0.9 });
+        playTone(c, t + n.off, { dest: dest, type: 'triangle', freq: n.f, seconds: n.dur, peak: 0.12, attack: 0.015, decay: n.dur * 0.9 });
+      }
+    } catch (e) { /* stay silent */ }
+  }
+
+  // Deep marching war drums at wave opening.
+  function warDrum() {
+    var c = ready(); if (!c) return;
+    try {
+      var t = c.currentTime;
+      [0, 0.24, 0.48, 0.72].forEach(function (off, idx) {
+        var accent = idx === 3 ? 1.3 : 1.0;
+        playTone(c, t + off, { type: 'sine', freq: 94, freqEnd: 46, glide: 0.16, seconds: 0.22, peak: 0.28 * accent, attack: 0.004, decay: 0.2 });
+        playNoise(c, t + off, { seconds: 0.08, filterType: 'bandpass', freq: 380, peak: 0.14 * accent, attack: 0.003, decay: 0.07, q: 1.2 });
+      });
+    } catch (e) { /* stay silent */ }
+  }
+
+  // Qing Huopao grenade sizzling fuse.
+  function grenadeFuse() {
+    var c = ready(); if (!c) return;
+    try {
+      var t = c.currentTime;
+      playNoise(c, t, { seconds: 0.55, filterType: 'highpass', freq: 3200, freqEnd: 2200, peak: 0.18, attack: 0.02, decay: 0.5, q: 1.4 });
+    } catch (e) { /* stay silent */ }
+  }
+
+  // Heavy naval water column splash.
+  function waterSplash(originPos) {
+    var c = ready(); if (!c) return;
+    try {
+      var t = c.currentTime;
+      var dest = spatialDest(c, originPos);
+      playNoise(c, t, { dest: dest, seconds: 0.85, filterType: 'bandpass', freq: 1100, freqEnd: 240, peak: 0.52, attack: 0.012, decay: 0.8, q: 0.7 });
+      playTone(c, t, { dest: dest, type: 'sine', freq: 130, freqEnd: 42, glide: 0.25, seconds: 0.3, peak: 0.24, attack: 0.005, decay: 0.28 });
+    } catch (e) { /* stay silent */ }
+  }
+
+  // Golden medal unlock chime.
+  function medalChime() {
+    var c = ready(); if (!c) return;
+    try {
+      var t = c.currentTime;
+      [523.25, 659.25, 783.99, 1046.5].forEach(function (f, i) {
+        playTone(c, t + i * 0.09, { type: 'sine', freq: f, seconds: 0.45, peak: 0.2, attack: 0.008, decay: 0.42 });
+      });
     } catch (e) { /* stay silent */ }
   }
 
@@ -455,6 +572,7 @@ var sfx = (function () {
 
   return {
     unlock: unlock,
+    setListener: setListener,
     music: music,
     stopMusic: stopMusic,
     setMusicVolume: setMusicVolume,
@@ -470,6 +588,12 @@ var sfx = (function () {
     parry: parry,
     activeReload: activeReload,
     rocketLaunch: rocketLaunch,
+    bulletWhiz: bulletWhiz,
+    bugleCall: bugleCall,
+    warDrum: warDrum,
+    grenadeFuse: grenadeFuse,
+    waterSplash: waterSplash,
+    medalChime: medalChime,
     bellToll: bellToll,
     enemyShot: enemyShot,
     swish: swish,

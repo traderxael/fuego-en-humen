@@ -56,6 +56,10 @@ var Enemies = (function () {
     ? RigAnim
     : (typeof require !== 'undefined' ? require('./rig/anim') : null);
 
+  var EnemyAIRef = (typeof EnemyAI !== 'undefined')
+    ? EnemyAI
+    : (typeof require !== 'undefined' ? require('./logic/enemy-ai') : null);
+
   // Clips are stateless (they are a pure function of time), so one instance is
   // shared by every soldier and the animator keeps its own clock.
   var CLIP = {};
@@ -131,15 +135,19 @@ var Enemies = (function () {
     scene: null,
     spawnedCount: 0,
     spawnPoints: SPAWN_POINTS,
+    diffMults: null,
   };
 
   var corpses = [];
+  var squad = EnemyAIRef ? EnemyAIRef.createSquadState() : null;
+  var prevPlayerPos = null;
 
   function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
   // --- Animation ---------------------------------------------------------
   // The rig follows the AI: marching while advancing, shouldered musket or
-  // reloading between shots, officer saber stance, bayonet thrust at wall.
+  // reloading between shots, crouching in beach cover, officer saber stance,
+  // bayonet thrust at wall.
   function updateEnemyAnim(enemy, dt, speed) {
     var u = enemy.userData;
     var anim = u.animator;
@@ -148,13 +156,14 @@ var Enemies = (function () {
     else if (u.reloadAnimT > 0) u.reloadAnimT = Math.max(0, u.reloadAnimT - dt);
     if (u.rocketAnimT > 0) u.rocketAnimT = Math.max(0, u.rocketAnimT - dt);
 
-    var reloadingNow = u.aiState === 'shoot' && u.archetype !== 'rocketeer' && u.archetype !== 'officer' && u.reloadAnimT > 0 && u.reloadDelay <= 0;
+    var reloadingNow = (u.aiState === 'shoot' || u.crouchingInCover) && u.archetype !== 'rocketeer' && u.archetype !== 'officer' && u.reloadAnimT > 0 && u.reloadDelay <= 0;
     var want = u.aiState === 'climb' ? 'climb'
       : (u.rocketAnimT > 0 && u.archetype === 'rocketeer') ? 'rocketeerFire'
-        : reloadingNow ? 'reload'
-          : u.aiState === 'shoot' ? (u.archetype === 'officer' ? 'officerIdle' : (u.kneelShooter ? 'kneel' : 'aim'))
-            : u.aiState === 'melee' ? (u.archetype === 'officer' ? 'officerMelee' : 'melee')
-              : 'advance';
+        : u.crouchingInCover ? 'kneel'
+          : reloadingNow ? 'reload'
+            : u.aiState === 'shoot' ? (u.archetype === 'officer' ? 'officerIdle' : (u.kneelShooter ? 'kneel' : 'aim'))
+              : u.aiState === 'melee' ? (u.archetype === 'officer' ? 'officerMelee' : 'melee')
+                : 'advance';
     if (want !== u.animState) {
       u.animState = want;
       if (want === 'melee' || want === 'officerMelee') anim.play(clip(want), { fade: 0.1 });
@@ -310,11 +319,15 @@ var Enemies = (function () {
     return visual;
   }
 
-  function makeSoldier(waveDef, archetypeName, waveIndex) {
+  function makeSoldier(waveDef, archetypeName, waveIndex, spawnIndex, diffMults) {
     if (!RigRef || typeof RigRef.buildSoldier !== 'function') {
       throw new Error('Enemies.spawnWave: Rig.buildSoldier unavailable');
     }
     var arch = ARCHETYPES[archetypeName] || ARCHETYPES.rifleman;
+    var dm = diffMults || {};
+    var hpMult = typeof dm.enemyHpMult === 'number' ? dm.enemyHpMult : 1;
+    var dmgMult = typeof dm.enemyDmgMult === 'number' ? dm.enemyDmgMult : 1;
+    var rateMult = typeof dm.aiRateMult === 'number' ? dm.aiRateMult : 1;
     var rig = RigRef.buildSoldier({ faction: 'british', variant: arch.variant });
     var pivot = new THREE.Group();
     pivot.position.y = CENTER_Y;
@@ -327,11 +340,14 @@ var Enemies = (function () {
     }
     var wIdx = waveIndex || 1;
     var flankSpan = wIdx >= 4 ? 5.5 : 2.5;
+    var maxHp = Math.max(10, Math.round(waveDef.hp * arch.hp * hpMult));
     pivot.userData = {
       type: 'british-soldier',
       kind: 'soldier',
-      hp: Math.round(waveDef.hp * arch.hp),
-      damage: Math.round(waveDef.damage * arch.damage),
+      hp: maxHp,
+      maxHp: maxHp,
+      damage: Math.max(4, Math.round(waveDef.damage * arch.damage * dmgMult)),
+      aiRateMult: rateMult,
       speedMult: arch.speed || 1,
       aiState: 'advance',
       animState: 'advance',
@@ -343,9 +359,11 @@ var Enemies = (function () {
       reloadDelay: 0,
       reloadAnimT: 0,
       rocketAnimT: 0,
+      crouchingInCover: false,
       rig: rig,
       animator: animator,
       archetype: archetypeName || 'rifleman',
+      label: arch.label || 'Soldado',
       waveIndex: wIdx,
       kneelShooter: (archetypeName === 'rifleman' || !archetypeName) && Math.random() < 0.5,
       score: arch.score,
@@ -354,6 +372,9 @@ var Enemies = (function () {
       climbProgress: 0,
       dead: false,
     };
+    if (EnemyAIRef && typeof EnemyAIRef.initSoldierAI === 'function') {
+      EnemyAIRef.initSoldierAI(pivot.userData, spawnIndex || 0);
+    }
     if (archetypeName === 'rocketeer' && ModelsRef && typeof ModelsRef.makeRocketeerPack === 'function') {
       var pack = ModelsRef.makeRocketeerPack();
       if (pack) {
@@ -384,16 +405,22 @@ var Enemies = (function () {
     return refreshed;
   }
 
-  function makeArtillery() {
+  function makeArtillery(diffMults) {
     if (!ModelsRef || typeof ModelsRef.makeCannon !== 'function') {
       throw new Error('Enemies.spawnWave: Models.makeCannon unavailable');
     }
+    var dm = diffMults || {};
+    var hpMult = typeof dm.enemyHpMult === 'number' ? dm.enemyHpMult : 1;
+    var fortMult = typeof dm.fortDmgMult === 'number' ? dm.fortDmgMult : 1;
     var gun = ModelsRef.makeCannon();
+    var maxHp = Math.max(40, Math.round(ARTILLERY_HP * hpMult));
     gun.userData = {
       type: 'enemy-artillery',
       kind: 'artillery',
-      hp: ARTILLERY_HP,
-      damage: ARTILLERY_DAMAGE,
+      label: 'Artillería británica',
+      hp: maxHp,
+      maxHp: maxHp,
+      damage: Math.max(4, Math.round(ARTILLERY_DAMAGE * fortMult)),
       aiState: 'static',
       cooldown: ARTILLERY_INTERVAL * 0.5, // first round lands sooner
       yaw: Math.PI,
@@ -427,7 +454,7 @@ var Enemies = (function () {
   }
 
   function spawnIntoWave(scene, waveDef, into, spawnIndex) {
-    var enemy = makeSoldier(waveDef, archetypeFor(waveDef, spawnIndex), pending.waveIndex);
+    var enemy = makeSoldier(waveDef, archetypeFor(waveDef, spawnIndex), pending.waveIndex, spawnIndex, pending.diffMults);
     placeSoldier(enemy, pending.spawnPoints || SPAWN_POINTS, spawnIndex);
     scene.add(enemy);
     trackMaterials(enemy);
@@ -436,11 +463,16 @@ var Enemies = (function () {
     return enemy;
   }
 
-  function spawnWave(scene, waveDef, spawnInto, waveIndex) {
+  function spawnWave(scene, waveDef, spawnInto, waveIndex, diffMults) {
     if (!scene) throw new Error('Enemies.spawnWave: scene is required');
     if (!waveDef) throw new Error('Enemies.spawnWave: waveDef is required');
     var into = Array.isArray(spawnInto) ? spawnInto : [];
     var index = resolveWaveIndex(waveDef, waveIndex);
+
+    if (EnemyAIRef && typeof EnemyAIRef.createSquadState === 'function') {
+      squad = EnemyAIRef.createSquadState();
+    }
+    prevPlayerPos = null;
 
     pending.waveDef = waveDef;
     pending.waveIndex = index;
@@ -449,8 +481,9 @@ var Enemies = (function () {
     pending.spawnInto = into;
     pending.scene = scene;
     pending.spawnPoints = SPAWN_POINTS;
+    pending.diffMults = diffMults || null;
 
-    var first = makeSoldier(waveDef, archetypeFor(waveDef, 0), index);
+    var first = makeSoldier(waveDef, archetypeFor(waveDef, 0), index, 0, pending.diffMults);
     placeSoldier(first, SPAWN_POINTS, Math.floor(Math.random() * SPAWN_POINTS.length));
     scene.add(first);
     trackMaterials(first);
@@ -465,7 +498,7 @@ var Enemies = (function () {
       ? waveDef.artillery
       : (index >= 2 ? 1 : 0);
     for (var gi = 0; gi < gunCount; gi++) {
-      var gun = makeArtillery();
+      var gun = makeArtillery(pending.diffMults);
       var gx = (Math.random() * 2 - 1) * 20;
       gun.position.set(gx, 0, -36 - Math.random() * 4 - gi * 5);
       gun.rotation.y = Math.PI; // barrel toward the fort
@@ -505,6 +538,13 @@ var Enemies = (function () {
     u.lastHitDir = { x: dx, z: dz };
     u.lastHitKind = kind;
     u.stagger = Math.max(u.stagger || 0, isCrit ? 0.42 : 0.28);
+    if (EnemyAIRef && typeof EnemyAIRef.applySuppression === 'function') {
+      EnemyAIRef.applySuppression(u, isCrit ? 0.72 : (kind === 'shotgun' ? 0.22 : 0.45));
+    }
+    if (u.archetype === 'rocketeer') {
+      u.repositionTimer = 3.2;
+      u.repositionTarget = null;
+    }
     var rightX = Math.cos(u.yaw || 0);
     var rightZ = -Math.sin(u.yaw || 0);
     var hitSide = (dx * rightX + dz * rightZ) >= 0 ? 1 : -1;
@@ -535,6 +575,11 @@ var Enemies = (function () {
     var u = enemy.userData || {};
     u.dead = true;
     var dir = u.lastHitDir || { x: 0, z: -1 };
+
+    if (EnemyAIRef) {
+      if (typeof EnemyAIRef.releaseCover === 'function') EnemyAIRef.releaseCover(u, squad);
+      if (typeof EnemyAIRef.notifyComradeDown === 'function') EnemyAIRef.notifyComradeDown(squad, list, enemy);
+    }
 
     // The corpse leaves the AI loop, so clear any hit-flash emissive here.
     var mats = u.flashMats || [];
@@ -597,15 +642,15 @@ var Enemies = (function () {
     }
   }
 
-  function fireMusket(enemy, playerPos, effects, eyeHeightOffset) {
+  function fireMusket(enemy, playerPos, effects, eyeHeightOffset, playerVel, moving) {
     var body = enemy.userData.body;
     if (!body) return;
     var pos = body.position;
     var eye = { x: pos.x, y: pos.y + ENEMY_MUZZLE_Y, z: pos.z };
-    // Aim at the upper body: a chest-flat shot would always hit the 1.3 m
-    // parapet, so British muskets clear it by aiming at the exposed torso/head.
-    var targetY = playerPos.y + (typeof eyeHeightOffset === 'number' ? eyeHeightOffset : 0.75);
-    var target = { x: playerPos.x, y: targetY, z: playerPos.z };
+    // Predictive upper-body aim (mild lead when moving, penalized under suppression).
+    var target = (EnemyAIRef && typeof EnemyAIRef.computeAimTarget === 'function')
+      ? EnemyAIRef.computeAimTarget(pos, playerPos, playerVel, enemy.userData, eyeHeightOffset)
+      : { x: playerPos.x, y: playerPos.y + (typeof eyeHeightOffset === 'number' ? eyeHeightOffset : 0.75), z: playerPos.z };
     var dx = target.x - eye.x;
     var dy = target.y - eye.y;
     var dz = target.z - eye.z;
@@ -616,11 +661,14 @@ var Enemies = (function () {
       y: eye.y + dir.y * 0.45,
       z: eye.z + dir.z * 0.45,
     };
+    var spread = (EnemyAIRef && typeof EnemyAIRef.computeSpread === 'function')
+      ? EnemyAIRef.computeSpread(ENEMY_SPREAD, enemy.userData, moving)
+      : ENEMY_SPREAD;
     if (physicsRef) {
       physicsRef.fireMusket({
         from: muzzle,
         dir: dir,
-        spread: ENEMY_SPREAD,
+        spread: spread,
         damage: enemy.userData.damage || 10,
         owner: 'enemy',
       });
@@ -636,16 +684,17 @@ var Enemies = (function () {
     enemy.userData.reloadAnimT = 1.65;
     flashEnemy(enemy);
     if (typeof sfx !== 'undefined' && sfx && typeof sfx.enemyShot === 'function') {
-      sfx.enemyShot();
+      sfx.enemyShot(muzzle);
     }
   }
 
-  function fireCongreveRocket(enemy, wallZ, effects) {
+  function fireCongreveRocket(enemy, wallZ, effects, targetXOverride) {
     var body = enemy.userData.body;
     if (!body) return;
     var pos = body.position;
     var muzzle = { x: pos.x, y: pos.y + 0.55, z: pos.z + 0.4 };
-    var tx = clamp(pos.x + (Math.random() - 0.5) * 14, -15, 15);
+    var baseTx = typeof targetXOverride === 'number' ? targetXOverride : pos.x;
+    var tx = clamp(baseTx + (Math.random() - 0.5) * 7.5, -15, 15);
     var tz = wallZ + 2 + Math.random() * 10;
     var target = { x: tx, y: 0.4, z: tz };
     if (physicsRef && typeof physicsRef.fireRocket === 'function') {
@@ -677,10 +726,12 @@ var Enemies = (function () {
       ModelsRef.triggerSoldierFire(enemy.userData.visual);
     }
     enemy.userData.rocketAnimT = 0.9;
+    enemy.userData.repositionTimer = 3.5;
+    enemy.userData.repositionTarget = null;
     flashEnemy(enemy);
     if (typeof sfx !== 'undefined' && sfx) {
-      if (typeof sfx.rocketLaunch === 'function') sfx.rocketLaunch();
-      else if (typeof sfx.enemyShot === 'function') sfx.enemyShot();
+      if (typeof sfx.rocketLaunch === 'function') sfx.rocketLaunch(muzzle);
+      else if (typeof sfx.enemyShot === 'function') sfx.enemyShot(muzzle);
     }
   }
 
@@ -743,9 +794,70 @@ var Enemies = (function () {
     if (typeof enemy.userData.triggerRecoil === 'function') enemy.userData.triggerRecoil();
     flashEnemy(enemy);
     if (typeof sfx !== 'undefined' && sfx) {
-      if (typeof sfx.cannon === 'function') sfx.cannon();
-      else if (typeof sfx.enemyShot === 'function') sfx.enemyShot();
+      if (typeof sfx.cannon === 'function') sfx.cannon(muzzle);
+      else if (typeof sfx.enemyShot === 'function') sfx.enemyShot(muzzle);
     }
+  }
+
+  function knockDownLadder(enemies, ladderX, wallZOverride) {
+    if (!Array.isArray(enemies)) return 0;
+    var wallZ = typeof wallZOverride === 'number' ? wallZOverride : 6;
+    var knocked = 0;
+    for (var i = 0; i < enemies.length; i++) {
+      var e = enemies[i];
+      var u = e && e.userData;
+      if (!u || u.dead || u.aiState !== 'climb') continue;
+      var ex = u.climbX != null ? u.climbX : (u.body ? u.body.position.x : e.position.x);
+      if (Math.abs(ex - ladderX) > 2.2) continue;
+      u.aiState = 'advance';
+      u.tacticalState = 'suppressed';
+      u.climbProgress = 0;
+      u.stagger = Math.max(u.stagger || 0, 1.8);
+      if (u.body) {
+        u.body.position.y = CENTER_Y;
+        u.body.position.z = wallZ - 2.6;
+        u.body.velocity.z = -4.2;
+        u.body.velocity.y = 1.4;
+      } else {
+        e.position.y = CENTER_Y;
+        e.position.z = wallZ - 2.6;
+      }
+      applyHit(e, 35, { x: 0, z: -1 }, null, 'ladder');
+      knocked++;
+    }
+    return knocked;
+  }
+
+  function getPriorityThreat(enemies) {
+    if (!Array.isArray(enemies)) return null;
+    var bestOfficer = null;
+    var bestArtillery = null;
+    var bestRocketeer = null;
+    for (var i = 0; i < enemies.length; i++) {
+      var e = enemies[i];
+      var u = e && e.userData;
+      if (!u || u.dead || !(u.hp > 0)) continue;
+      if (u.archetype === 'officer' && !bestOfficer) bestOfficer = u;
+      else if (u.kind === 'artillery' && !bestArtillery) bestArtillery = u;
+      else if (u.archetype === 'rocketeer' && !bestRocketeer) bestRocketeer = u;
+    }
+    var pick = bestOfficer || bestArtillery || bestRocketeer;
+    if (!pick) return null;
+    return {
+      label: pick.label || (pick.kind === 'artillery' ? 'Artillería británica' : 'Oficial británico'),
+      hp: Math.max(0, pick.hp),
+      maxHp: pick.maxHp || Math.max(1, pick.hp),
+      kind: pick.archetype || pick.kind,
+    };
+  }
+
+  function notifySuppression(enemies, point, radius, amount) {
+    if (!EnemyAIRef || typeof EnemyAIRef.notifyIncomingFire !== 'function') return 0;
+    return EnemyAIRef.notifyIncomingFire(enemies, point, radius, amount);
+  }
+
+  function getSquadState() {
+    return squad;
   }
 
   function updateEnemies(dt, player, world, callbacks) {
@@ -754,12 +866,23 @@ var Enemies = (function () {
     updateCorpses(dt);
     var enemies = (player && Array.isArray(player.enemies)) ? player.enemies : [];
     var playerPos = playerPosition(player);
+    var playerVel = { x: 0, z: 0 };
+    var pb = player && player.physics && player.physics.playerBody;
+    if (pb && pb.velocity && isFinite(pb.velocity.x) && isFinite(pb.velocity.z)) {
+      playerVel.x = pb.velocity.x;
+      playerVel.z = pb.velocity.z;
+    } else if (prevPlayerPos && dt > 1e-4) {
+      playerVel.x = (playerPos.x - prevPlayerPos.x) / dt;
+      playerVel.z = (playerPos.z - prevPlayerPos.z) / dt;
+    }
+    prevPlayerPos = { x: playerPos.x, z: playerPos.z };
+
     var wallZ = northWallZ(world);
     var fortIntegrity = (player && player.state && typeof player.state.fortIntegrity === 'number')
       ? player.state.fortIntegrity
       : 100;
     var wallRush = fortIntegrity < LOW_FORT_INTEGRITY;
-    var officer = officerAlive(enemies);
+    var coverPoints = (world && Array.isArray(world.beachCover)) ? world.beachCover : [];
     var effects = callbacks.effects || null;
 
     // --- Trickle spawning ---
@@ -773,6 +896,30 @@ var Enemies = (function () {
         pending.timer += pending.interval;
       }
     }
+
+    // --- Squad-level tactical director (Officer aura, volleys, morale, flanks, cover) ---
+    function flushTacticalOrders() {
+      if (!EnemyAIRef || !squad || typeof EnemyAIRef.popOrders !== 'function') return;
+      var orders = EnemyAIRef.popOrders(squad);
+      for (var oi = 0; oi < orders.length; oi++) {
+        var ord = orders[oi];
+        if ((ord.kind === 'volley' || ord.kind === 'flank') && ModelsRef && typeof ModelsRef.triggerSoldierMelee === 'function') {
+          for (var ok = 0; ok < enemies.length; ok++) {
+            var oe = enemies[ok];
+            if (oe && oe.userData && oe.userData.archetype === 'officer' && !oe.userData.dead && oe.userData.visual) {
+              ModelsRef.triggerSoldierMelee(oe.userData.visual);
+              break;
+            }
+          }
+        }
+        if (typeof callbacks.onTacticalOrder === 'function') callbacks.onTacticalOrder(ord);
+      }
+    }
+    if (EnemyAIRef && squad && typeof EnemyAIRef.updateSquad === 'function') {
+      EnemyAIRef.updateSquad(squad, enemies, playerPos, wallZ, coverPoints, dt);
+      flushTacticalOrders();
+    }
+    var officer = officerAlive(enemies);
 
     // --- Per-enemy AI (backwards so splice-on-death is safe) ---
     for (var i = enemies.length - 1; i >= 0; i--) {
@@ -824,10 +971,10 @@ var Enemies = (function () {
       function syncSoldierVisual(moveSpeed) {
         updateEnemyAnim(enemy, dt, moveSpeed);
         if (u.kind === 'soldier' && u.visual && ModelsRef && typeof ModelsRef.updateSoldierAnimation === 'function') {
-          var reloadingNow = u.aiState === 'shoot' && u.archetype !== 'rocketeer' && u.archetype !== 'officer' && u.reloadAnimT > 0 && u.reloadDelay <= 0;
+          var reloadingNow = (u.aiState === 'shoot' || u.crouchingInCover) && u.archetype !== 'rocketeer' && u.archetype !== 'officer' && u.reloadAnimT > 0 && u.reloadDelay <= 0;
           ModelsRef.updateSoldierAnimation(u.visual, dt, moveSpeed, reloadingNow ? 'reload' : u.aiState, {
             archetype: u.archetype,
-            kneel: u.kneelShooter,
+            kneel: u.crouchingInCover || (u.aiState === 'shoot' && u.kneelShooter),
             aimPitch: aimPitch,
             reloading: reloadingNow,
           });
@@ -882,9 +1029,11 @@ var Enemies = (function () {
 
       var desiredX = 0;
       var desiredZ = 0;
+      u.crouchingInCover = false;
 
       if (atPlayer) {
         u.aiState = 'melee';
+        u.tacticalState = 'melee';
         u.yaw = angleTowards(u.yaw, Math.atan2(dx, dz) + Math.PI, ENEMY_TURN_RATE * dt);
         u.cooldown -= dt;
         if (u.cooldown <= 0) {
@@ -896,8 +1045,19 @@ var Enemies = (function () {
         }
       } else if (atWall && u.archetype === 'marine' && (u.waveIndex || 1) >= 5 && !u.breached) {
         var lxTarget = nearestLadderX(pos.x);
-        if (Math.abs(pos.x - lxTarget) <= 2.4) {
+        var nowTime = (player && player.state && player.state.time) || 0;
+        var ladderBlocked = false;
+        if (world && Array.isArray(world.ladders)) {
+          for (var liCheck = 0; liCheck < world.ladders.length; liCheck++) {
+            var lc = world.ladders[liCheck];
+            if (Math.abs(lc.position.x - lxTarget) < 1.2 && lc.userData && (lc.userData.knockedUntil || 0) > nowTime) {
+              ladderBlocked = true;
+            }
+          }
+        }
+        if (!ladderBlocked && Math.abs(pos.x - lxTarget) <= 2.4) {
           u.aiState = 'climb';
+          u.tacticalState = 'climb';
           u.climbX = lxTarget;
           u.climbProgress = 0;
           if (world && Array.isArray(world.ladders)) {
@@ -909,12 +1069,14 @@ var Enemies = (function () {
           }
         } else {
           u.aiState = 'advance';
+          u.tacticalState = 'flank';
           desiredX = Math.sign(lxTarget - pos.x) * SPEED * (u.speedMult || 1);
           desiredZ = 0;
           u.yaw = angleTowards(u.yaw, Math.atan2(desiredX, 0.2) + Math.PI, ENEMY_TURN_RATE * dt);
         }
       } else if (atWall) {
         u.aiState = 'melee';
+        u.tacticalState = 'melee';
         u.yaw = angleTowards(u.yaw, Math.PI, ENEMY_TURN_RATE * dt);
         u.cooldown -= dt;
         if (u.cooldown <= 0) {
@@ -925,11 +1087,89 @@ var Enemies = (function () {
           } else if (typeof callbacks.onEnemyDamageFort === 'function') {
             callbacks.onEnemyDamageFort(u.damage || 10);
           }
+          var nowWallT = (player && player.state && player.state.time) || 0;
           if (world && Array.isArray(world.ladders)) {
-            for (var ldi = 0; ldi < world.ladders.length; ldi++) world.ladders[ldi].visible = true;
+            for (var ldi = 0; ldi < world.ladders.length; ldi++) {
+              var ld = world.ladders[ldi];
+              if (!ld.userData || (ld.userData.knockedUntil || 0) <= nowWallT) ld.visible = true;
+            }
           }
           if (effects && typeof effects.impact === 'function') {
             effects.impact({ x: pos.x, y: 1.0, z: wallZ - 0.7 }, { x: 0, y: 0, z: -1 }, 'wall');
+          }
+        }
+      } else if (EnemyAIRef && typeof EnemyAIRef.decideSoldier === 'function') {
+        var decision = EnemyAIRef.decideSoldier(u, {
+          pos: pos,
+          playerPos: playerPos,
+          playerVel: playerVel,
+          wallZ: wallZ,
+          wallHalfSpan: WALL_HALF_SPAN,
+          shootRange: SHOOT_RANGE,
+          distPlayer: distPlayer,
+          canSeePlayer: canSeePlayer,
+          wallRush: wallRush,
+          squad: squad,
+          coverPoints: coverPoints,
+          ladderXs: LADDER_XS,
+          dt: dt,
+        });
+
+        u.crouchingInCover = !!decision.crouch;
+        var hasMove = !!(decision.moveTarget && decision.paceMult > 0.01);
+
+        if (u.archetype === 'rocketeer' && decision.state === 'shoot' && decision.wantFire) {
+          u.aiState = 'shoot';
+          u.yaw = angleTowards(u.yaw, Math.PI, ENEMY_TURN_RATE * dt);
+          u.cooldown -= dt;
+          if (u.cooldown <= 0) {
+            u.cooldown = ROCKET_INTERVAL;
+            fireCongreveRocket(enemy, wallZ, effects, decision.rocketTargetX);
+          }
+        } else {
+          if (hasMove) {
+            var dir = steerFn({ x: pos.x, z: pos.z }, decision.moveTarget);
+            var pace = SPEED * (u.speedMult || 1) * decision.paceMult * (officer ? 1.08 : 1);
+            desiredX = dir.x * pace;
+            desiredZ = dir.z * pace;
+
+            // Soft separation keeps squads in realistic skirmish / line spacing.
+            for (var j = 0; j < enemies.length; j++) {
+              if (j === i) continue;
+              var other = enemies[j];
+              if (!other || !other.userData || !other.userData.body) continue;
+              var op = other.userData.body.position;
+              var ox = pos.x - op.x;
+              var oz = pos.z - op.z;
+              var od = Math.hypot(ox, oz);
+              if (od > 0.0001 && od < SEPARATION_RADIUS) {
+                var push = (SEPARATION_RADIUS - od) * SEPARATION_PUSH;
+                desiredX += (ox / od) * push;
+                desiredZ += (oz / od) * push;
+              }
+            }
+          }
+
+          if (decision.wantFire && canSeePlayer) {
+            u.aiState = hasMove ? 'advance' : 'shoot';
+            u.yaw = angleTowards(u.yaw, Math.atan2(dx, dz) + Math.PI, ENEMY_TURN_RATE * dt);
+            u.cooldown -= dt;
+            if (u.cooldown <= 0) {
+              u.cooldown = SHOOT_COOLDOWN * (decision.cooldownMult || 1) * (u.aiRateMult || 1);
+              fireMusket(enemy, playerPos, effects, eyeOffset, playerVel, hasMove);
+            }
+          } else if (hasMove) {
+            u.aiState = 'advance';
+            // Keep facing the fort while strafing/repositioning laterally, else face travel vector.
+            var targetYaw = (decision.state === 'reposition' && canSeePlayer)
+              ? Math.atan2(dx, dz) + Math.PI
+              : Math.atan2(desiredX, desiredZ) + Math.PI;
+            u.yaw = angleTowards(u.yaw, targetYaw, ENEMY_TURN_RATE * dt);
+          } else {
+            // Holding crouched cover / recovering suppression while facing threat.
+            u.aiState = 'shoot';
+            u.cooldown = Math.max(0, (u.cooldown || 0) - dt);
+            u.yaw = angleTowards(u.yaw, Math.atan2(dx, dz) + Math.PI, ENEMY_TURN_RATE * dt);
           }
         }
       } else if (u.archetype === 'rocketeer' && pos.z >= -32 && pos.z <= wallZ - 12) {
@@ -946,35 +1186,18 @@ var Enemies = (function () {
         u.cooldown -= dt;
         if (u.cooldown <= 0) {
           u.cooldown = SHOOT_COOLDOWN * (officer ? 0.78 : 1);
-          fireMusket(enemy, playerPos, effects, eyeOffset);
+          fireMusket(enemy, playerPos, effects, eyeOffset, playerVel, false);
         }
       } else {
         u.aiState = 'advance';
         var goal = u.breached
           ? { x: playerPos.x, z: playerPos.z }
           : { x: clamp((u.targetX || 0) + (u.offsetX || 0), -WALL_HALF_SPAN, WALL_HALF_SPAN), z: wallZ };
-        var dir = steerFn({ x: pos.x, z: pos.z }, goal);
-        var pace = SPEED * (u.speedMult || 1) * (officer ? 1.12 : 1);
-        desiredX = dir.x * pace;
-        desiredZ = dir.z * pace;
-
-        // Soft separation keeps the line from collapsing into one stack.
-        for (var j = 0; j < enemies.length; j++) {
-          if (j === i) continue;
-          var other = enemies[j];
-          if (!other || !other.userData || !other.userData.body) continue;
-          var op = other.userData.body.position;
-          var ox = pos.x - op.x;
-          var oz = pos.z - op.z;
-          var od = Math.hypot(ox, oz);
-          if (od > 0.0001 && od < SEPARATION_RADIUS) {
-            var push = (SEPARATION_RADIUS - od) * SEPARATION_PUSH;
-            desiredX += (ox / od) * push;
-            desiredZ += (oz / od) * push;
-          }
-        }
-
-        u.yaw = angleTowards(u.yaw, Math.atan2(dir.x, dir.z) + Math.PI, ENEMY_TURN_RATE * dt);
+        var fallbackDir = steerFn({ x: pos.x, z: pos.z }, goal);
+        var fallbackPace = SPEED * (u.speedMult || 1) * (officer ? 1.12 : 1);
+        desiredX = fallbackDir.x * fallbackPace;
+        desiredZ = fallbackDir.z * fallbackPace;
+        u.yaw = angleTowards(u.yaw, Math.atan2(fallbackDir.x, fallbackDir.z) + Math.PI, ENEMY_TURN_RATE * dt);
       }
 
       var wantsMove = Math.abs(desiredX) + Math.abs(desiredZ) > 0.05;
@@ -985,6 +1208,7 @@ var Enemies = (function () {
       body.quaternion.setFromEuler(0, u.yaw, 0);
       syncSoldierVisual(Math.hypot(body.velocity.x, body.velocity.z));
     }
+    flushTacticalOrders();
   }
 
   return {
@@ -997,6 +1221,10 @@ var Enemies = (function () {
     pendingSpawns: pendingSpawns,
     updateCorpses: updateCorpses,
     refreshSoldierVisuals: refreshSoldierVisuals,
+    notifySuppression: notifySuppression,
+    getSquadState: getSquadState,
+    knockDownLadder: knockDownLadder,
+    getPriorityThreat: getPriorityThreat,
     SPAWN_POINTS: SPAWN_POINTS,
     CORPSE_SECONDS: CORPSE_SECONDS,
   };

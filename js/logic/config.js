@@ -90,13 +90,13 @@ var WAVES = [
     objective: 'Resiste hasta el último asalto',
     artillery: 2,
   },
-  { count: 17, interval: 0.75, hp: 68, damage: 16, archetypes: _arch(['marine','rifleman','marine','rocketeer','officer','marine','rifleman','marine','rifleman','rifleman','officer','marine','rifleman','marine','rifleman','marine','rifleman']), phase: 'Refuerzos del mar', date: '26 de febrero · 15:00', objective: 'Aguanta el refuerzo de la flota', artillery: 2 },
-  { count: 19, interval: 0.65, hp: 78, damage: 18, archetypes: _arch(['rifleman','marine','rocketeer','officer','marine','rifleman','marine','rifleman','officer','marine','rifleman','marine','rifleman','marine','officer','rifleman','marine','rifleman','marine']), phase: 'Contraofensiva', date: '26 de febrero · 16:30', objective: 'Empuja al enemigo fuera de la muralla', artillery: 2 },
-  { count: 21, interval: 0.55, hp: 88, damage: 20, archetypes: _arch(['marine','marine','rifleman','marine','officer','rocketeer','marine','rifleman','marine','rifleman','officer','marine','rifleman','marine','rifleman','marine','rocketeer','officer','marine','rifleman','marine']), phase: 'La marea humana', date: '26 de febrero · 18:00', objective: 'Resiste la marea humana', artillery: 3 },
-  { count: 23, interval: 0.5, hp: 98, damage: 22, archetypes: _arch(['marine','rifleman','marine','marine','rocketeer','officer','marine','rifleman','marine','rifleman','marine','rifleman','officer','marine','rocketeer','marine','rifleman','marine','officer','rifleman','marine','rifleman','marine']), phase: 'Noche de fuego', date: '26 de febrero · 22:00', objective: 'Defiende el fuerte de noche', artillery: 3 },
-  { count: 25, interval: 0.45, hp: 108, damage: 24, archetypes: _arch(['rifleman','marine','rifleman','marine','officer','rocketeer','marine','rifleman','marine','rifleman','marine','rifleman','officer','marine','rocketeer','marine','rifleman','marine','officer','rifleman','marine','rifleman','marine','rifleman','marine']), phase: 'El amanecer roto', date: '27 de febrero · 05:00', objective: 'Aguanta hasta el amanecer', artillery: 3 },
-  { count: 27, interval: 0.4, hp: 122, damage: 26, archetypes: _arch(['marine','rifleman','marine','marine','rocketeer','officer','marine','rifleman','marine','rifleman','marine','rifleman','officer','marine','rocketeer','marine','rifleman','marine','officer','rifleman','marine','rifleman','marine','rifleman','marine','officer','marine']), phase: 'El último asalto', date: '27 de febrero · 09:00', objective: 'Resiste el último asalto', artillery: 4 },
-  { count: 30, interval: 0.35, hp: 140, damage: 30, archetypes: _arch(['marine','marine','rifleman','marine','officer','rocketeer','marine','rifleman','marine','rifleman','marine','rifleman','officer','marine','rocketeer','marine','rifleman','marine','officer','rifleman','marine','rifleman','marine','rifleman','marine','officer','marine','rifleman','marine','rifleman']), phase: 'La resistencia final', date: '27 de febrero · 12:00', objective: 'El fuerte resiste. Humen no cae.', artillery: 4 },
+  { count: 17, interval: 0.75, hp: 68, damage: 16, archetypes: _arch(['marine', 'rifleman', 'marine', 'rocketeer', 'officer', 'marine', 'rifleman', 'marine', 'rifleman', 'rifleman', 'officer', 'marine', 'rifleman', 'marine', 'rifleman', 'marine', 'rifleman']), phase: 'Refuerzos del mar', date: '26 de febrero · 15:00', objective: 'Aguanta el refuerzo de la flota', artillery: 2 },
+  { count: 19, interval: 0.65, hp: 78, damage: 18, archetypes: _arch(['rifleman', 'marine', 'rocketeer', 'officer', 'marine', 'rifleman', 'marine', 'rifleman', 'officer', 'marine', 'rifleman', 'marine', 'rifleman', 'marine', 'officer', 'rifleman', 'marine', 'rifleman', 'marine']), phase: 'Contraofensiva', date: '26 de febrero · 16:30', objective: 'Empuja al enemigo fuera de la muralla', artillery: 2 },
+  { count: 21, interval: 0.55, hp: 88, damage: 20, archetypes: _arch(['marine', 'marine', 'rifleman', 'marine', 'officer', 'rocketeer', 'marine', 'rifleman', 'marine', 'rifleman', 'officer', 'marine', 'rifleman', 'marine', 'rifleman', 'marine', 'rocketeer', 'officer', 'marine', 'rifleman', 'marine']), phase: 'La marea humana', date: '26 de febrero · 18:00', objective: 'Resiste la marea humana', artillery: 3 },
+  { count: 23, interval: 0.5, hp: 98, damage: 22, archetypes: _arch(['marine', 'rifleman', 'marine', 'marine', 'rocketeer', 'officer', 'marine', 'rifleman', 'marine', 'rifleman', 'marine', 'rifleman', 'officer', 'marine', 'rocketeer', 'marine', 'rifleman', 'marine', 'officer', 'rifleman', 'marine', 'rifleman', 'marine']), phase: 'Noche de fuego', date: '26 de febrero · 22:00', objective: 'Defiende el fuerte de noche', artillery: 3 },
+  { count: 25, interval: 0.45, hp: 108, damage: 24, archetypes: _arch(['rifleman', 'marine', 'rifleman', 'marine', 'officer', 'rocketeer', 'marine', 'rifleman', 'marine', 'rifleman', 'marine', 'rifleman', 'officer', 'marine', 'rocketeer', 'marine', 'rifleman', 'marine', 'officer', 'rifleman', 'marine', 'rifleman', 'marine', 'rifleman', 'marine']), phase: 'El amanecer roto', date: '27 de febrero · 05:00', objective: 'Aguanta hasta el amanecer', artillery: 3 },
+  { count: 27, interval: 0.4, hp: 122, damage: 26, archetypes: _arch(['marine', 'rifleman', 'marine', 'marine', 'rocketeer', 'officer', 'marine', 'rifleman', 'marine', 'rifleman', 'marine', 'rifleman', 'officer', 'marine', 'rocketeer', 'marine', 'rifleman', 'marine', 'officer', 'rifleman', 'marine', 'rifleman', 'marine', 'rifleman', 'marine', 'officer', 'marine']), phase: 'El último asalto', date: '27 de febrero · 09:00', objective: 'Resiste el último asalto', artillery: 4 },
+  { count: 30, interval: 0.35, hp: 140, damage: 30, archetypes: _arch(['marine', 'marine', 'rifleman', 'marine', 'officer', 'rocketeer', 'marine', 'rifleman', 'marine', 'rifleman', 'marine', 'rifleman', 'officer', 'marine', 'rocketeer', 'marine', 'rifleman', 'marine', 'officer', 'rifleman', 'marine', 'rifleman', 'marine', 'rifleman', 'marine', 'officer', 'marine', 'rifleman', 'marine', 'rifleman']), phase: 'La resistencia final', date: '27 de febrero · 12:00', objective: 'El fuerte resiste. Humen no cae.', artillery: 4 },
 ];
 
 // Scoring and streaks.
@@ -124,6 +124,53 @@ var MEDKIT = {
   key: 'KeyH',
 };
 
+// Qing black-powder ceramic grenade (Huopao / 火炮).
+var GRENADE = {
+  damage: 115,
+  blastRadius: 5.8,
+  cooldown: 14,
+  killsToRecharge: 3,
+  maxCharges: 2,
+  initialCharges: 2,
+  speed: 23,
+  fuse: 2.2,
+  key: 'KeyQ',
+};
+
+// Three selectable difficulty tiers.
+var DIFFICULTIES = {
+  recruit: {
+    id: 'recruit',
+    label: 'Recluta',
+    desc: 'Enemigos menos resistentes y menor daño al fuerte.',
+    enemyHpMult: 0.8,
+    enemyDmgMult: 0.72,
+    fortDmgMult: 0.75,
+    scoreMult: 0.85,
+    aiRateMult: 1.2,
+  },
+  veteran: {
+    id: 'veteran',
+    label: 'Veterano',
+    desc: 'Equilibrio táctico estándar de la campaña.',
+    enemyHpMult: 1.0,
+    enemyDmgMult: 1.0,
+    fortDmgMult: 1.0,
+    scoreMult: 1.0,
+    aiRateMult: 1.0,
+  },
+  historical: {
+    id: 'historical',
+    label: 'Histórico 1841',
+    desc: 'Fuego británico letal, mayor resistencia y +50% puntuación.',
+    enemyHpMult: 1.25,
+    enemyDmgMult: 1.35,
+    fortDmgMult: 1.3,
+    scoreMult: 1.5,
+    aiRateMult: 0.84,
+  },
+};
+
 if (typeof module !== 'undefined') {
-  module.exports = { PLAYER_HP, FORT_INTEGRITY, WEAPONS, WAVES, SCORE, MEDKIT, JINGAL, COMBAT };
+  module.exports = { PLAYER_HP, FORT_INTEGRITY, WEAPONS, WAVES, SCORE, MEDKIT, JINGAL, COMBAT, GRENADE, DIFFICULTIES };
 }

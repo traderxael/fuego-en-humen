@@ -11,6 +11,7 @@ var Settings = (function () {
     sfxVolume: 0.5,
     voiceEnabled: true,
     quality: 'high',
+    difficulty: 'veteran',
   };
 
   function clamp(v, lo, hi) {
@@ -31,6 +32,9 @@ var Settings = (function () {
     var quality = (src.quality === 'low' || src.quality === 'medium' || src.quality === 'high')
       ? src.quality
       : DEFAULTS.quality;
+    var difficulty = (src.difficulty === 'recruit' || src.difficulty === 'veteran' || src.difficulty === 'historical')
+      ? src.difficulty
+      : DEFAULTS.difficulty;
 
     return {
       sensitivity: Number.isFinite(sens) ? Math.round(clamp(sens, 0.3, 2.5) * 100) / 100 : DEFAULTS.sensitivity,
@@ -39,6 +43,7 @@ var Settings = (function () {
       sfxVolume: Number.isFinite(sfxVol) ? Math.round(clamp(sfxVol, 0, 1) * 100) / 100 : DEFAULTS.sfxVolume,
       voiceEnabled: typeof src.voiceEnabled === 'boolean' ? src.voiceEnabled : DEFAULTS.voiceEnabled,
       quality: quality,
+      difficulty: difficulty,
     };
   }
 

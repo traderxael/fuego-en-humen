@@ -4,9 +4,27 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Fuego en Humen</title>
+  <title>Fuego en Humen — Campaña de las Guerras del Opio (1839–1860)</title>
   <meta name="description"
-    content="FPS histórico 3D de navegador: defiende los fuertes de Humen (23–26 de febrero de 1841). Mosquete, sable, trabuco y 10 fases. Música: Al otro lado del río." />
+    content="FPS histórico 3D de navegador sobre las Guerras del Opio (1839–1860): 5 batallas jugables (Chuenpi, Humen, Cantón, Zhenjiang y Taku 1859), IA táctica británica, flota naval activa, granadas Huopao, órdenes a la guarnición Qing, audio espacial 3D, 10 medallas y Códice Histórico." />
+  <meta name="theme-color" content="#14100c" />
+  <link rel="canonical" href="https://traderxael.github.io/fuego-en-humen/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:locale" content="es_ES" />
+  <meta property="og:site_name" content="Fuego en Humen" />
+  <meta property="og:url" content="https://traderxael.github.io/fuego-en-humen/" />
+  <meta property="og:title" content="Fuego en Humen — Campaña de las Guerras del Opio (1839–1860)" />
+  <meta property="og:description"
+    content="Defiende las fortalezas Qing en 5 batallas históricas (Chuenpi, Humen, Cantón, Zhenjiang y Taku 1859). FPS 3D en Three.js + cannon-es con IA táctica, flota naval activa y Códice Histórico." />
+  <meta property="og:image" content="https://traderxael.github.io/fuego-en-humen/assets/og-cover.png" />
+  <meta property="og:image:width" content="1280" />
+  <meta property="og:image:height" content="720" />
+  <meta property="og:image:alt" content="Defensa de los Fuertes de Humen junto al Almirante Guan Tianpei en Fuego en Humen" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Fuego en Humen — Campaña de las Guerras del Opio (1839–1860)" />
+  <meta name="twitter:description"
+    content="5 batallas históricas 3D de las Guerras del Opio directamente en tu navegador, sin descargas ni servidor." />
+  <meta name="twitter:image" content="https://traderxael.github.io/fuego-en-humen/assets/og-cover.png" />
   <link rel="icon"
     href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ctext y='24' font-size='24'%3E%F0%9F%94%A5%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="css/style.css" />
@@ -33,7 +51,14 @@
       </div>
       <span id="hud-wave">Fase 1/10</span>
       <span id="hud-enemies" class="hud-enemies">Enemigos: —</span>
+      <div id="hud-boss-bar" class="hud-boss-bar hidden" aria-live="polite">
+        <span id="hud-boss-label" class="hud-boss-label">Oficial británico</span>
+        <div class="hud-boss-track">
+          <div id="hud-boss-fill" class="hud-boss-fill"></div>
+        </div>
+      </div>
     </div>
+    <div id="hud-medal-toast" class="hud-medal-toast hidden" aria-live="polite"></div>
     <div class="hud-corner hud-top-right">
       <div class="hud-label">Fuerte</div>
       <div class="bar">
@@ -41,10 +66,14 @@
       </div>
       <span id="hud-fort" class="hud-note">Fuerte 100</span>
     </div>
+    <div id="hud-killfeed" class="hud-killfeed" aria-live="polite"></div>
     <div class="hud-bottom-right">
       <span id="hud-ammo">Mosquete 1 / 1</span>
       <span id="hud-stance" class="hud-note" style="margin-top:3px;display:block">1 Mosquete · 2 Sable · 3
         Trabuco</span>
+      <span id="hud-grenade" class="hud-note hud-tactical" style="margin-top:5px;display:block">[Q] Huopao ×2</span>
+      <span id="hud-ally-order" class="hud-note hud-tactical" style="margin-top:2px;display:block">[F] Guarnición: Fuego
+        libre</span>
       <span id="hud-score" class="hud-note" style="margin-top:6px;display:block">Puntuación 0</span>
       <span id="hud-streak" class="hud-note" style="margin-top:2px;display:block;opacity:.85">Racha ×1</span>
       <span id="hud-mission" class="hud-note" style="margin-top:2px;display:block;opacity:.85">Humen, 1841</span>
@@ -123,33 +152,75 @@
 
   <!-- Main menu -->
   <div id="menu-screen" class="screen">
-    <div class="menu-inner">
-      <div class="menu-kicker">Humen · Anunghoy · 1841</div>
-      <h1 class="menu-title">Fuego<br />en Humen</h1>
-      <div class="menu-rule"></div>
-      <p class="menu-sub">Primera Guerra del Opio. Lin Zexu ha ordenado destruir el cargamento de opio
-        británico.<br />Como represalia, la flota inglesa regresa para castigar al Imperio.<br />Tú eres un soldado qing
-        en los fuertes. Que no caiga la muralla.</p>
+    <div class="menu-inner menu-inner-v4">
+      <div class="menu-kicker">Campaña de las Guerras del Opio · 1839 – 1860</div>
+      <h1 class="menu-title menu-title-v4">Fuego en Humen</h1>
+      <div class="menu-rule menu-rule-v4"></div>
+      <p class="menu-sub menu-sub-v4">Cinco batallas históricas verificadas — de Chuenpi y los fuertes de Humen (1841)
+        hasta Zhenjiang (1842) y la victoria Qing de los Fuertes de Taku (1859).</p>
+
+      <div class="campaign-section">
+        <div class="section-mini-label">Selector de Campaña · Elige cualquier batalla</div>
+        <div id="campaign-selector" class="campaign-selector" role="group" aria-label="Batallas de campaña"></div>
+      </div>
+
+      <div class="difficulty-row">
+        <span class="section-mini-label">Dificultad</span>
+        <div id="difficulty-picker" class="difficulty-picker" role="group" aria-label="Dificultad">
+          <button type="button" class="diff-btn" data-difficulty="recruit">Recluta</button>
+          <button type="button" class="diff-btn is-active" data-difficulty="veteran">Veterano</button>
+          <button type="button" class="diff-btn" data-difficulty="historical">Histórico 1841</button>
+        </div>
+      </div>
+
       <div id="menu-record" class="menu-record hidden">Récord personal: <strong id="menu-record-value">0</strong> pts
       </div>
-      <button id="btn-play" class="btn-primary">Jugar</button>
-      <button id="btn-settings-menu" type="button" class="btn-primary btn-voice">⚙ Ajustes</button>
-      <button id="btn-music" class="btn-primary btn-music" title="Activar / silenciar la música (tecla M)">♪ Música: Al
-        otro lado del río</button>
-      <button id="btn-voice" class="btn-primary btn-voice" title="Activar / silenciar la voz del narrador (tecla V)">🎙️
-        Voz: Maestro Xu</button>
+
+      <div class="menu-actions-row">
+        <button id="btn-play" class="btn-primary">Desplegar</button>
+        <button id="btn-codex" type="button" class="btn-primary btn-menu-util">📜 Códice y Medallas</button>
+        <button id="btn-settings-menu" type="button" class="btn-primary btn-menu-util">⚙ Ajustes</button>
+      </div>
+      <div class="menu-audio-row">
+        <button id="btn-music" class="btn-chip" title="Activar / silenciar la música (tecla M)">♪ Música: Al otro lado
+          del río</button>
+        <button id="btn-voice" class="btn-chip" title="Activar / silenciar la voz del narrador (tecla V)">🎙️ Voz:
+          Maestro Xu</button>
+      </div>
+
       <div class="controls-grid" aria-label="Controles">
         <span><b>WASD</b> Moverse</span><span><b>Ratón</b> Mirar</span><span><b>Clic Izq.</b> Disparar /
           Tajo</span><span><b>Clic Der.</b> Apuntar / Bloquear</span>
-        <span><b>1/2/3</b> Mosquete / Sable / Trabuco</span><span><b>R</b> Recargar (activa)</span><span><b>C/Ctrl</b>
-          Agacharse</span><span><b>E</b> Cañón / Jingal / Puesto</span>
-        <span><b>H</b> Botiquín</span><span><b>G</b> Señal</span><span><b>M</b> Música</span><span><b>V</b>
-          Voz</span><span><b>Shift</b> Correr</span><span><b>Esc</b> Pausa</span>
+        <span><b>1/2/3</b> Mosquete / Sable / Trabuco</span><span><b>Q</b> Granada Huopao</span><span><b>F</b> Órdenes
+          aliados</span><span><b>E</b> Escalas / Cañón / Jingal</span>
+        <span><b>R</b> Recarga activa</span><span><b>H</b> Botiquín</span><span><b>C/Ctrl</b>
+          Agacharse</span><span><b>G</b> Señal</span>
+        <span><b>Shift</b> Correr</span><span><b>M</b> Música</span><span><b>V</b> Voz</span><span><b>Esc</b>
+          Pausa</span>
       </div>
-      <div class="menu-credits">Un homenaje a los defensores de Humen · Three.js · Música: "Al otro lado del río"
-        (assets/audio/al_otro_lado_del_rio.mp3)</div>
+      <div class="menu-credits">Un homenaje histórico a los defensores de las Guerras del Opio (1839–1860) · Three.js +
+        cannon-es · 100% offline</div>
     </div>
   </div>
+
+  <!-- Historical Codex & Medals Native Modal Dialog -->
+  <dialog id="codex-dialog" class="codex-dialog" closedby="any" aria-labelledby="codex-title">
+    <div class="codex-header">
+      <div>
+        <div class="hud-label">Archivo de Campaña (1839–1860)</div>
+        <h1 id="codex-title" class="codex-title">Códice Histórico y Medallas</h1>
+      </div>
+      <form method="dialog">
+        <button type="submit" class="codex-close-btn" autofocus aria-label="Cerrar códice">Cerrar ✕</button>
+      </form>
+    </div>
+    <div class="codex-tabs" role="tablist">
+      <button type="button" class="codex-tab is-active" data-codex-tab="codex">📜 Códice Histórico</button>
+      <button type="button" class="codex-tab" data-codex-tab="medals">★ Medallas (<span
+          id="codex-medals-count">0/10</span>)</button>
+    </div>
+    <div id="codex-content" class="codex-content"></div>
+  </dialog>
 
   <!-- Settings Modal -->
   <div id="settings-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
@@ -221,6 +292,7 @@
       <h1 class="screen-title screen-title-victory">Resististe hasta el último.<br />Humen cayó: el parte de 1841 no
         dice otra cosa.</h1>
       <div id="victory-record-badge" class="record-badge hidden">¡Nuevo récord personal!</div>
+      <p id="victory-historical-note" class="victory-historical-note hidden"></p>
       <div class="stats-row">
         <div class="stat"><span id="stat-waves" class="stat-value">10</span><span class="stat-label">Fases
             repelidas</span></div>
@@ -236,7 +308,11 @@
         <div class="stat"><span id="stat-parries" class="stat-value">0</span><span class="stat-label">Desvíos</span>
         </div>
       </div>
-      <button id="btn-again" class="btn-primary">Jugar otra vez</button>
+      <div class="victory-actions">
+        <button id="btn-next-battle" type="button" class="btn-primary hidden">Siguiente batalla ▸</button>
+        <button id="btn-again" class="btn-primary btn-menu-util">Jugar otra vez</button>
+        <button id="btn-menu-return" type="button" class="btn-primary btn-menu-util">Selector de campaña</button>
+      </div>
     </div>
   </div>
 
@@ -268,9 +344,11 @@
   <script src="js/logic/checkpoint.js"></script>
   <script src="js/logic/records.js"></script>
   <script src="js/logic/settings.js"></script>
+  <script src="js/logic/achievements.js"></script>
   <script src="js/logic/combat.js"></script>
   <script src="js/logic/physics.js"></script>
   <script src="js/logic/ally.js"></script>
+  <script src="js/logic/enemy-ai.js"></script>
   <script src="js/rig/humanoid.js"></script>
   <script src="js/rig/anim.js"></script>
   <script src="js/story/campaign.js"></script>

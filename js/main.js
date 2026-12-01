@@ -34,9 +34,9 @@
   const enemies = [];
   if (DEBUG_MODE) window.__enemies = enemies;
 
-  function sfxCall(name) {
+  function sfxCall(name, arg) {
     if (typeof sfx !== 'undefined' && sfx && typeof sfx[name] === 'function') {
-      try { sfx[name](); } catch (e) { /* audio is non-critical */ }
+      try { sfx[name](arg); } catch (e) { /* audio is non-critical */ }
     }
   }
 
@@ -101,15 +101,76 @@
       if (outcome === 'perfect') HUD.showCallout('¡RECARGA PERFECTA!', 'reload');
       else if (outcome === 'jam') HUD.showCallout('¡ATASCO!', 'jam');
     },
+    onLadderKnocked: function (lx) {
+      var wallZ = (world && world.fort && world.fort.position) ? world.fort.position.z - 14 : 6;
+      var knocked = (typeof Enemies.knockDownLadder === 'function')
+        ? Enemies.knockDownLadder(enemies, lx, wallZ)
+        : 0;
+      HUD.showCallout('¡ESCALA DERRIBADA!', 'parry');
+      HUD.pushKillfeed(knocked > 0 ? '🪜 Escala derribada (' + knocked + ' marines abatidos)' : '🪜 Escala de asalto derribada', 'special');
+      checkMedals();
+    },
+    onGrenadeThrow: function () {
+      HUD.showCallout('GRANADA HUOPAO', 'reload');
+    },
+    onCycleAllyOrder: function (focusX) {
+      if (!allies || typeof allies.cycleOrder !== 'function') return null;
+      var ord = allies.cycleOrder(focusX);
+      state.allyOrder = ord.id;
+      HUD.showCallout('ÓRDENES: ' + (ord.label || ord.id).toUpperCase(), 'parry');
+      HUD.showRadio('Guarnición Qing', 'Orden recibida: ' + (ord.label || ord.id) + '.', 4);
+      return ord;
+    },
     canStart: function () { return missionStarted; },
   });
 
-  // --- Mission flow ------------------------------------------------------
-  const MISSION = (typeof CAMPAIGN !== 'undefined' && CAMPAIGN.mission) ? CAMPAIGN.mission : null;
+  // --- Mission flow & 5-Battle Campaign ----------------------------------
+  let activeMission = (typeof CAMPAIGN !== 'undefined' && typeof CAMPAIGN.getMission === 'function')
+    ? CAMPAIGN.getMission('humen-1841')
+    : ((typeof CAMPAIGN !== 'undefined' && CAMPAIGN.mission) ? CAMPAIGN.mission : null);
+  var progressData = (typeof Achievements !== 'undefined' && typeof Achievements.load === 'function')
+    ? Achievements.load()
+    : { medals: {}, completed: {}, bestScores: {} };
   const SCORE_CFG = (typeof SCORE !== 'undefined') ? SCORE : {
     rifleman: 100, marine: 175, officer: 400, artillery: 250,
     streakWindow: 6, streakStep: 0.25, streakMax: 3, signalKey: 'KeyG',
   };
+
+  function activeWaves() {
+    if (activeMission && Array.isArray(activeMission.waves) && activeMission.waves.length) {
+      return activeMission.waves;
+    }
+    return WAVES;
+  }
+
+  function getDifficultyCfg() {
+    var diffId = (userSettings && userSettings.difficulty) || state.difficulty || 'veteran';
+    if (typeof DIFFICULTIES !== 'undefined' && DIFFICULTIES[diffId]) return DIFFICULTIES[diffId];
+    return { id: 'veteran', label: 'Veterano', enemyHpMult: 1, enemyDmgMult: 1, fortDmgMult: 1, scoreMult: 1, aiRateMult: 1 };
+  }
+
+  function checkMedals() {
+    if (typeof Achievements === 'undefined' || typeof Achievements.evaluateState !== 'function') return;
+    var newly = Achievements.evaluateState(progressData, state);
+    if (!newly || !newly.length) return;
+    Achievements.save(progressData);
+    for (var i = 0; i < newly.length; i++) {
+      HUD.showMedalToast(newly[i]);
+      HUD.pushKillfeed((newly[i].icon || '★') + ' Medalla: ' + newly[i].title, 'crit');
+    }
+    sfxCall('medalChime');
+  }
+
+  function maybeSpawnCommander(waveNum) {
+    if (!allies || typeof allies.spawnCommander !== 'function') return;
+    var cmdWave = (activeMission && activeMission.commanderWave) || 5;
+    if (waveNum < cmdWave || (typeof allies.getCommander === 'function' && allies.getCommander())) return;
+    var cmdName = (activeMission && activeMission.commanderName) || 'Almirante Guan Tianpei';
+    allies.spawnCommander(cmdName);
+    HUD.showRadio(cmdName, '¡Firme la batería! Mientras siga en pie esta muralla, el Imperio resiste.', 7);
+    HUD.pushKillfeed('★ ' + cmdName + ' se une en el parapeto', 'crit');
+    if (activeMission && activeMission.id === 'humen-1841') triggerBeat('guan');
+  }
 
   let missionStarted = false;
   let streak = 1;
@@ -117,6 +178,7 @@
   let signalsUsed = {};
   let beatIndex = 0;
   let pendingBeats = [];
+  let navalWarningShown = false;
 
   function setWorldVisible(v) {
     if (world.group) world.group.visible = v;
@@ -143,7 +205,7 @@
   }
 
   // --- Historical beats and radio ---------------------------------------
-  const firedBeats = {};
+  let firedBeats = {};
   const seenCinematics = {};
   // Phase checkpoint: a defeat resumes from the start of the current wave.
   function checkpointStorage() {
@@ -151,6 +213,7 @@
   }
   function saveCheckpoint() {
     if (typeof CheckpointLogic === 'undefined') return;
+    if (activeMission && activeMission.id !== 'humen-1841') return;
     CheckpointLogic.save(checkpointStorage(), {
       wave: state.wave,
       hp: state.playerHp,
@@ -164,6 +227,7 @@
   }
   function restoreCheckpoint() {
     if (typeof CheckpointLogic === 'undefined') return false;
+    if (activeMission && activeMission.id !== 'humen-1841') return false;
     var checkpoint = CheckpointLogic.load(checkpointStorage());
     if (!checkpoint) return false;
     state.wave = checkpoint.wave;
@@ -174,11 +238,11 @@
   }
 
   function triggerBeat(id) {
-    if (!MISSION || !MISSION.beats) return;
+    if (!activeMission || !activeMission.beats) return;
     if (firedBeats[id]) return;
     firedBeats[id] = true;
-    for (var i = 0; i < MISSION.beats.length; i++) {
-      var beat = MISSION.beats[i];
+    for (var i = 0; i < activeMission.beats.length; i++) {
+      var beat = activeMission.beats[i];
       if (beat.id !== id) continue;
       HUD.showBeat(beat, 11);
       if (typeof Cinematics === 'undefined' || !Cinematics.isActive()) {
@@ -191,9 +255,9 @@
   }
 
   function radioFor(id) {
-    if (!MISSION || !MISSION.radio) return null;
-    for (var i = 0; i < MISSION.radio.length; i++) {
-      if (MISSION.radio[i].id === id) return MISSION.radio[i];
+    if (!activeMission || !activeMission.radio) return null;
+    for (var i = 0; i < activeMission.radio.length; i++) {
+      if (activeMission.radio[i].id === id) return activeMission.radio[i];
     }
     return null;
   }
@@ -211,7 +275,8 @@
   // --- Scoring -----------------------------------------------------------
   function addScore(points, label) {
     var base = points || 100;
-    var gained = Math.round(base * streak);
+    var diffMult = getDifficultyCfg().scoreMult || 1;
+    var gained = Math.round(base * streak * diffMult);
     state.score = (state.score || 0) + gained;
     return gained;
   }
@@ -234,10 +299,10 @@
 
   // --- Signals (call for support) ---------------------------------------
   function availableSignal() {
-    if (!MISSION || !MISSION.signals) return null;
+    if (!activeMission || !activeMission.signals) return null;
     var best = null;
-    for (var i = 0; i < MISSION.signals.length; i++) {
-      var sig = MISSION.signals[i];
+    for (var i = 0; i < activeMission.signals.length; i++) {
+      var sig = activeMission.signals[i];
       if (signalsUsed[sig.id]) continue;
       if ((state.score || 0) >= sig.cost && !best) best = sig;
     }
@@ -344,32 +409,149 @@
     return ok;
   }
 
+  function initialMissionFromUrl() {
+    try {
+      var params = new URLSearchParams(window.location.search || '');
+      var q = params.get('batalla') || params.get('mission') || (window.location.hash || '').replace(/^#/, '');
+      if (q && typeof CAMPAIGN !== 'undefined' && Array.isArray(CAMPAIGN.missions)) {
+        var norm = q.toLowerCase().trim();
+        for (var i = 0; i < CAMPAIGN.missions.length; i++) {
+          var mid = CAMPAIGN.missions[i].id;
+          if (mid === norm || mid.indexOf(norm) === 0) return mid;
+        }
+      }
+    } catch (e) { /* ignore malformed URL */ }
+    return 'humen-1841';
+  }
+
+  function syncMissionUrl(missionId) {
+    try {
+      if (!window.history || typeof window.history.replaceState !== 'function') return;
+      if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') return;
+      var url = new URL(window.location.href);
+      if (missionId && missionId !== 'humen-1841') url.searchParams.set('batalla', missionId);
+      else url.searchParams.delete('batalla');
+      window.history.replaceState(null, '', url.pathname + url.search);
+    } catch (e) { /* ignore history restrictions */ }
+  }
+
+  function selectMission(missionId) {
+    if (typeof CAMPAIGN !== 'undefined' && typeof CAMPAIGN.getMission === 'function') {
+      activeMission = CAMPAIGN.getMission(missionId);
+    }
+    var waves = activeWaves();
+    state.missionId = activeMission ? activeMission.id : 'humen-1841';
+    state.missionTitle = activeMission ? (activeMission.shortTitle || activeMission.title) : 'Humen, 1841';
+    state.missionWaves = waves;
+    state.totalWaves = waves.length;
+    syncMissionUrl(state.missionId);
+    if (world && typeof world.applyMissionTheme === 'function') {
+      world.applyMissionTheme((activeMission && activeMission.theme) || 'humen');
+    }
+    if (typeof Screens !== 'undefined' && typeof Screens.renderCampaignSelector === 'function' && typeof CAMPAIGN !== 'undefined') {
+      Screens.renderCampaignSelector(CAMPAIGN.missions, state.missionId, progressData, selectMission);
+    }
+    var cineReel = document.querySelector('.cine-reel');
+    if (cineReel) cineReel.style.display = (activeMission && activeMission.hasCinematic) ? '' : 'none';
+  }
+
+  function clearActiveEnemies() {
+    for (var i = enemies.length - 1; i >= 0; i--) {
+      var en = enemies[i];
+      if (en && en.userData && en.userData.body && physics) physics.removeBody(en.userData.body);
+      if (en && en.parent) en.parent.remove(en);
+    }
+    enemies.length = 0;
+  }
+
+  function resetBattleFieldForMission(missionId) {
+    clearActiveEnemies();
+    if (allies && typeof allies.removeCommander === 'function') allies.removeCommander();
+    if (allies && typeof allies.setOrder === 'function') allies.setOrder('free', 0);
+    if (effects && typeof effects.clearCraters === 'function') effects.clearCraters();
+    if (world && Array.isArray(world.ladders)) {
+      for (var li = 0; li < world.ladders.length; li++) {
+        world.ladders[li].visible = false;
+        if (world.ladders[li].userData) world.ladders[li].userData.knockedUntil = 0;
+      }
+    }
+    state.phase = 'menu';
+    lastPhase = 'menu';
+    state.wave = 1;
+    state.playerHp = PLAYER_HP;
+    state.fortIntegrity = FORT_INTEGRITY;
+    state.score = 0;
+    state.time = 0;
+    state.reloadingUntil = 0;
+    state.healingUntil = 0;
+    state.medkits = (typeof MEDKIT !== 'undefined' && MEDKIT.initialCharges) ? MEDKIT.initialCharges : 2;
+    state.grenades = (typeof GRENADE !== 'undefined' && GRENADE.initialCharges) ? GRENADE.initialCharges : 2;
+    state.grenadeRechargeKills = 0;
+    state.grenadeCooldownUntil = 0;
+    state.allyOrder = 'free';
+    state.stats = {
+      shots: 0, hits: 0, kills: 0, headshots: 0, parries: 0,
+      cannonsFired: 0, jingalsFired: 0, bestStreak: 1,
+      laddersKnocked: 0, barrelsDetonated: 0, grenadeKills: 0, shipsDamaged: 0, officersKilled: 0,
+    };
+    streak = 1;
+    streakTimer = 0;
+    signalsUsed = {};
+    firedBeats = {};
+    hornWave = 0;
+    navalWarningShown = false;
+    missionStarted = false;
+    if (player && player.body) {
+      player.body.position.set(0, 0.9, 24);
+      player.body.velocity.set(0, 0, 0);
+    }
+    if (player && typeof player.refillAmmo === 'function') player.refillAmmo();
+    selectMission(missionId || (activeMission && activeMission.id) || 'humen-1841');
+    if (typeof HUD !== 'undefined' && typeof HUD.resetCache === 'function') HUD.resetCache();
+  }
+
   function beginMission() {
     missionStarted = true;
+    var waves = activeWaves();
+    state.missionWaves = waves;
+    state.totalWaves = waves.length;
+    state.difficulty = getDifficultyCfg().id;
     HUD.show();
     setPhase(state, 'playing');
     requestPointerLock();
     var resumed = restoreCheckpoint();
-    if (!enemies.length) Enemies.spawnWave(scene, WAVES[state.wave - 1], enemies, state.wave);
+    if (state.wave > waves.length) state.wave = 1;
+    if (!enemies.length) Enemies.spawnWave(scene, waves[state.wave - 1], enemies, state.wave, getDifficultyCfg());
     if (world && typeof world.setAtmosphereForWave === 'function') world.setAtmosphereForWave(state.wave);
+    maybeSpawnCommander(state.wave);
     saveCheckpoint();
     refreshSignalPrompt();
-    Screens.showIntroToast(waveToastText(state.wave));
-    narrateWave(state.wave);
+    playWaveHorn();
+    var wDef = waves[state.wave - 1];
+    var toastMsg = (activeMission && activeMission.id !== 'humen-1841')
+      ? ((activeMission.shortTitle || activeMission.title) + ' — ' + (wDef.phase || ('Fase ' + state.wave)))
+      : waveToastText(state.wave);
+    Screens.showIntroToast(toastMsg);
+    if (!activeMission || activeMission.id === 'humen-1841') narrateWave(state.wave);
     if (state.wave === 1) {
-      triggerBeat('landing');
+      if (activeMission && activeMission.beats && activeMission.beats.length) {
+        triggerBeat(activeMission.beats[0].id);
+      } else {
+        triggerBeat('landing');
+      }
       playRadio('start');
     } else if (resumed) {
-      HUD.showRadio('Punto de control', 'Fase ' + state.wave + ' de ' + WAVES.length + ' · ' + (WAVES[state.wave - 1].phase || ''), 4);
+      HUD.showRadio('Punto de control', 'Fase ' + state.wave + ' de ' + waves.length + ' · ' + (wDef.phase || ''), 4);
     }
   }
 
-  // Wave horn: exactly once per wave.
+  // Wave horn + war drums: exactly once per wave.
   let hornWave = 0;
   function playWaveHorn() {
     if (state.wave === hornWave) return;
     hornWave = state.wave;
     sfxCall('waveHorn');
+    sfxCall('warDrum');
   }
 
   // Dialogues helper: wave toasts come from js/dialogues.js when present,
@@ -442,11 +624,21 @@
       sfxCall('music'); // "Al otro lado del río" — assets/audio/al_otro_lado_del_rio.mp3
       Screens.hideMenu();
       hidePauseOverlay();
-      if (MISSION) {
-        Screens.showBriefing(MISSION);
-        narrateBriefing();
+      if (activeMission) {
+        Screens.showBriefing(activeMission);
+        if (activeMission.id === 'humen-1841') narrateBriefing();
       } else {
         beginMission();
+      }
+    });
+  }
+
+  const btnCodex = document.getElementById('btn-codex');
+  if (btnCodex) {
+    btnCodex.addEventListener('click', function () {
+      if (typeof Screens !== 'undefined' && typeof Screens.openCodexDialog === 'function' && typeof CAMPAIGN !== 'undefined') {
+        var medalsList = (typeof Achievements !== 'undefined' && Achievements.MEDALS) ? Achievements.MEDALS : [];
+        Screens.openCodexDialog(CAMPAIGN.codex || [], medalsList, progressData, 'codex');
       }
     });
   }
@@ -457,14 +649,18 @@
       sfxCall('unlock');
       unlockVoiceGesture();
       Screens.hideBriefing();
-      // The historical prologue, then the wall.
-      playCinematic('humen-1839', {
-        waitForInput: true,
-        continueText: 'Pulsa para tomar la muralla',
-        onEnd: function () {
-          beginMission();
-        },
-      });
+      if (activeMission && activeMission.hasCinematic) {
+        // The historical prologue for Humen, then the wall.
+        playCinematic('humen-1839', {
+          waitForInput: true,
+          continueText: 'Pulsa para tomar la muralla',
+          onEnd: function () {
+            beginMission();
+          },
+        });
+      } else {
+        beginMission();
+      }
     });
   }
 
@@ -491,7 +687,7 @@
           waitForInput: true,
           continueText: 'Pulsa para volver al informe',
           onEnd: function () {
-            if (MISSION) Screens.showBriefing(MISSION);
+            if (activeMission) Screens.showBriefing(activeMission);
             else Screens.showMenu();
           },
         });
@@ -548,11 +744,23 @@
   // --- Persistent settings & personal best record -------------------------
   var userSettings = (typeof Settings !== 'undefined' && Settings.load)
     ? Settings.load()
-    : { sensitivity: 1.0, fov: 75, musicVolume: 0.32, sfxVolume: 0.5, voiceEnabled: true, quality: 'high' };
+    : { sensitivity: 1.0, fov: 75, musicVolume: 0.32, sfxVolume: 0.5, voiceEnabled: true, quality: 'high', difficulty: 'veteran' };
+
+  function selectDifficulty(diffId) {
+    userSettings.difficulty = diffId;
+    state.difficulty = diffId;
+    if (typeof Settings !== 'undefined' && Settings.save) {
+      userSettings = Settings.save(userSettings);
+    }
+    if (typeof Screens !== 'undefined' && typeof Screens.renderDifficultyPicker === 'function') {
+      Screens.renderDifficultyPicker(userSettings.difficulty, selectDifficulty);
+    }
+  }
 
   function applyUserSettings(cfg) {
     if (!cfg) return;
     userSettings = cfg;
+    state.difficulty = cfg.difficulty || 'veteran';
     if (player && typeof player.applySettings === 'function') player.applySettings(cfg);
     if (typeof sfx !== 'undefined' && sfx) {
       if (typeof sfx.setMusicVolume === 'function') sfx.setMusicVolume(cfg.musicVolume);
@@ -568,8 +776,12 @@
       renderer.setPixelRatio(pr);
       renderer.shadowMap.enabled = cfg.quality !== 'low';
     }
+    if (typeof Screens !== 'undefined' && typeof Screens.renderDifficultyPicker === 'function') {
+      Screens.renderDifficultyPicker(userSettings.difficulty || 'veteran', selectDifficulty);
+    }
   }
   applyUserSettings(userSettings);
+  selectMission(initialMissionFromUrl());
 
   var bestRecordScore = (typeof Records !== 'undefined' && Records.load) ? Records.load() : 0;
   if (typeof Screens !== 'undefined' && typeof Screens.setBestRecord === 'function') {
@@ -608,6 +820,7 @@
       sfxVolume: setSfxEl ? Number(setSfxEl.value) / 100 : 0.5,
       voiceEnabled: setVoiceEl ? !!setVoiceEl.checked : true,
       quality: setQualEl ? setQualEl.value : 'high',
+      difficulty: (userSettings && userSettings.difficulty) || 'veteran',
     };
     return (typeof Settings !== 'undefined' && Settings.save) ? Settings.save(raw) : raw;
   }
@@ -745,7 +958,8 @@
 
   // Both damage-to-fort channels end in this one path.
   const fortDamaged = function (dmg) {
-    applyWaveDamage(state, dmg);
+    var scaled = Math.max(1, Math.round((dmg || 0) * (getDifficultyCfg().fortDmgMult || 1)));
+    applyWaveDamage(state, scaled);
     if (state.fortIntegrity <= 50 && state.fortIntegrity > 0) playRadio('lowFort');
   };
   const playerDamaged = function (dmg) {
@@ -767,6 +981,7 @@
           Enemies.staggerEnemy(attacker, 1.6, player.body.position);
         }
         HUD.showCallout('¡DESVÍO!', 'parry');
+        checkMedals();
         return;
       }
       playerDamaged(def.damage);
@@ -782,6 +997,7 @@
     onEnemyKilled: function (enemy) {
       const u = (enemy && enemy.userData) || {};
       const friendly = u.lastHitKind === 'ally';
+      const label = u.kind === 'artillery' ? 'Artillería británica' : (u.label || 'Soldado británico');
       if (!friendly) {
         const base = u.kind === 'artillery' ? (SCORE_CFG.artillery || 250) : (u.score || SCORE_CFG.rifleman || 100);
         const gained = addScore(base);
@@ -789,9 +1005,17 @@
         if (state.stats) {
           state.stats.kills = (state.stats.kills || 0) + 1;
           state.stats.bestStreak = Math.max(state.stats.bestStreak || 1, streak);
+          if (u.archetype === 'officer') state.stats.officersKilled = (state.stats.officersKilled || 0) + 1;
+          if (u.lastHitKind === 'grenade') state.stats.grenadeKills = (state.stats.grenadeKills || 0) + 1;
         }
+        if (player && typeof player.notifyGrenadeKill === 'function') player.notifyGrenadeKill();
         refreshSignalPrompt();
-        HUD.showRadio('Parte de bajas', '+' + gained + ' puntos (x' + streak.toFixed(2) + ')', 3);
+        var kfKind = u.lastHitCritical ? 'crit' : ((u.lastHitKind === 'grenade' || u.lastHitKind === 'barrel' || u.kind === 'artillery') ? 'special' : 'player');
+        var kfPrefix = u.lastHitCritical ? '🎯 ' : (u.lastHitKind === 'grenade' ? '💣 ' : (u.lastHitKind === 'barrel' ? '💥 ' : ''));
+        HUD.pushKillfeed(kfPrefix + label + ' abatido (+' + gained + ')', kfKind);
+        checkMedals();
+      } else {
+        HUD.pushKillfeed('Guarnición Qing abatió a ' + label, 'ally');
       }
       if (u.kind === 'artillery') {
         triggerBeat('artillery');
@@ -799,11 +1023,16 @@
           effects.explosion({ x: enemy.position.x, y: 0.9, z: enemy.position.z });
           effects.addShake(0.25);
         }
-        sfxCall('explosion');
+        sfxCall('explosion', enemy.position);
       } else if (!friendly && u.archetype === 'officer') {
         triggerBeat('officer');
         playRadio('officer');
       }
+    },
+    onTacticalOrder: function (order) {
+      if (!order || !order.text) return;
+      HUD.showRadio(order.speaker || 'Oficial británico', order.text, 5);
+      if (order.kind === 'volley' || order.kind === 'flank') sfxCall('bugleCall');
     },
   };
 
@@ -818,9 +1047,47 @@
       if (effects) effects.addShake(kind === 'cannon' || kind === 'rocket' ? 0.55 : 0.14);
       sfxCall('hit');
     },
-    onWorldImpact: function () { /* visuals are owned by js/effects.js */ },
-    onExplosion: function () {
-      sfxCall('explosion');
+    onWorldImpact: function (point, normal, kind) {
+      if (point && typeof Enemies.notifySuppression === 'function') {
+        Enemies.notifySuppression(enemies, point, kind === 'cannon' ? 10 : 5.8, kind === 'cannon' ? 0.65 : 0.36);
+      }
+    },
+    onExplosion: function (point, owner, kind) {
+      if (point && point.z < -46) sfxCall('waterSplash', point);
+      else sfxCall('explosion', point);
+      if (point && owner === 'player' && typeof Enemies.notifySuppression === 'function') {
+        Enemies.notifySuppression(enemies, point, kind === 'barrel' ? 14 : 12, kind === 'barrel' ? 0.95 : 0.8);
+      }
+    },
+    onBulletWhiz: function (point) {
+      sfxCall('bulletWhiz', point);
+    },
+    onBarrelExplode: function (barrel, point) {
+      if (state.stats) state.stats.barrelsDetonated = (state.stats.barrelsDetonated || 0) + 1;
+      addScore(150);
+      HUD.showCallout('¡BARRIL DE PÓLVORA!', 'crit');
+      HUD.pushKillfeed('💥 Barril explosivo detonado (+150)', 'special');
+      checkMedals();
+    },
+    onShipHit: function (ship, dmg, point) {
+      if (!world || typeof world.damageShip !== 'function') return;
+      var res = world.damageShip(ship, dmg, state.time);
+      if (state.stats) state.stats.shipsDamaged = (state.stats.shipsDamaged || 0) + 1;
+      if (effects && typeof effects.waterSplash === 'function') effects.waterSplash(point);
+      if (res.sunk) {
+        addScore(600);
+        HUD.showCallout('¡' + (res.name || 'CAÑONERA').toUpperCase() + ' HUNDIDA!', 'crit');
+        HUD.pushKillfeed('⚓ ' + (res.name || 'Cañonera británica') + ' hundida (+600)', 'crit');
+        HUD.showRadio('Batería costera', '¡Impacto directo bajo la línea de flotación! ¡' + (res.name || 'La cañonera') + ' se va a pique!', 6);
+      } else if (res.silenced) {
+        addScore(350);
+        HUD.showCallout('¡NAVÍO SILENCIADO!', 'parry');
+        HUD.pushKillfeed('⚓ ' + (res.name || 'Navío británico') + ' silenciado (+350)', 'special');
+      } else {
+        addScore(200);
+        HUD.pushKillfeed('⚓ Impacto naval en ' + (res.name || 'buque británico') + ' (+200)', 'special');
+      }
+      checkMedals();
     },
     onFortImpact: function (damage, point) {
       fortDamaged(damage);
@@ -839,8 +1106,25 @@
     if (typeof Screens !== 'undefined' && typeof Screens.setBestRecord === 'function') {
       Screens.setBestRecord(bestRecordScore);
     }
+    var nextM = (typeof CAMPAIGN !== 'undefined' && typeof CAMPAIGN.getNextMission === 'function' && activeMission)
+      ? CAMPAIGN.getNextMission(activeMission.id)
+      : null;
     return {
-      wavesRepelled: WAVES.length,
+      missionId: activeMission ? activeMission.id : 'humen-1841',
+      missionTitle: activeMission ? activeMission.title : 'Los fuertes de Humen',
+      nextMission: nextM,
+      onNextMission: function (nextId) {
+        Screens.hideAll();
+        resetBattleFieldForMission(nextId);
+        if (activeMission) Screens.showBriefing(activeMission);
+        else beginMission();
+      },
+      onReturnMenu: function () {
+        Screens.hideAll();
+        resetBattleFieldForMission(activeMission ? activeMission.id : 'humen-1841');
+        Screens.showMenu();
+      },
+      wavesRepelled: activeWaves().length,
       score: score,
       kills: s.kills || 0,
       headshots: s.headshots || 0,
@@ -866,16 +1150,31 @@
       hidePauseOverlay();
       exitPointerLockSafe();
       sfxCall('victory');
+      if (typeof Achievements !== 'undefined' && typeof Achievements.recordMissionVictory === 'function') {
+        var vicMedals = Achievements.recordMissionVictory(progressData, activeMission ? activeMission.id : 'humen-1841', state.score || 0, getDifficultyCfg().id);
+        Achievements.save(progressData);
+        if (vicMedals && vicMedals.length) {
+          for (var vi = 0; vi < vicMedals.length; vi++) HUD.showMedalToast(vicMedals[vi]);
+          sfxCall('medalChime');
+        }
+        if (typeof Screens !== 'undefined' && typeof Screens.renderCampaignSelector === 'function' && typeof CAMPAIGN !== 'undefined') {
+          Screens.renderCampaignSelector(CAMPAIGN.missions, state.missionId, progressData, selectMission);
+        }
+      }
       var victoryStats = buildEndStats();
-      // The honest ending: the fort falls on 26 February 1841.
-      playCinematic('humen-fall', {
-        waitForInput: true,
-        continueText: 'Pulsa para cerrar el parte',
-        onEnd: function () {
-          Screens.showVictory(victoryStats);
-          narrateEnd('victory');
-        },
-      });
+      if (activeMission && activeMission.hasCinematic) {
+        // The honest ending for Humen: the fort falls on 26 February 1841.
+        playCinematic('humen-fall', {
+          waitForInput: true,
+          continueText: 'Pulsa para cerrar el parte',
+          onEnd: function () {
+            Screens.showVictory(victoryStats);
+            narrateEnd('victory');
+          },
+        });
+      } else {
+        Screens.showVictory(victoryStats);
+      }
       return;
     }
     if (now === 'defeat') {
@@ -912,27 +1211,88 @@
       Enemies.updateEnemies(dt, player, world, enemyCallbacks);
       // 2b. Qing garrison picks targets, animates and fires.
       if (allies) allies.update(dt, player, state.time);
+      // 2c. Active British naval fleet telegraphed broadsides.
+      if (world && typeof world.updateNavalCombat === 'function') {
+        world.updateNavalCombat(dt, {
+          playing: true,
+          time: state.time,
+          wave: state.wave,
+          onNavalTelegraph: function (ship, target, warnSec) {
+            var spos = ship && ship.group ? ship.group.position : { x: 0, y: 2, z: -80 };
+            if (effects) {
+              effects.muzzleFlash({ x: spos.x, y: 2.5, z: spos.z + 3 }, { x: 0, y: 0.2, z: 1 }, { big: true });
+              if (typeof effects.telegraphRing === 'function') effects.telegraphRing(target, warnSec, 3.8);
+            }
+            sfxCall('cannon', spos);
+            if (!navalWarningShown) {
+              navalWarningShown = true;
+              HUD.showRadio('Vigía del mar', '¡Andanada naval de ' + (ship.displayName || ship.name) + '! ¡Apartaos del anillo rojo!', 5);
+            }
+          },
+          onNavalImpact: function (ship, target) {
+            if (effects) {
+              effects.explosion(target, { normal: { x: 0, y: 1, z: 0 }, kind: 'cannon', big: true });
+              if (typeof effects.addCrater === 'function') effects.addCrater(target, 2.0);
+              effects.addShake(0.32);
+            }
+            sfxCall('explosion', target);
+            if (target.z >= 5) fortDamaged(6);
+            if (player && player.body) {
+              var pd = Math.hypot(player.body.position.x - target.x, player.body.position.z - target.z);
+              if (pd < 4.0) {
+                var blastDmg = Math.round(28 * (1 - pd / 4.0));
+                if (blastDmg > 0) {
+                  playerDamaged(blastDmg);
+                  HUD.flashDamage();
+                  showDamageArcFrom(target);
+                }
+              }
+            }
+          },
+        });
+      }
       // 3. Rigid bodies, projectiles, impacts, corpses.
       physics.step(dt, physicsCtx);
       // 4. Particles and camera shake decay.
       if (effects) effects.update(dt);
-      // 5. Camera from the post-step body position.
+      // 5. Camera from the post-step body position + 3D audio listener.
       player.syncCamera(dt);
+      if (typeof sfx !== 'undefined' && sfx && typeof sfx.setListener === 'function') {
+        sfx.setListener(camera.position, camera.rotation.y);
+      }
 
       // Wave-clear detection after the physics step so the last corpse does
       // not block the advance.
       if (state.phase === 'playing' && Enemies.pendingSpawns() === 0 && enemies.length === 0) {
+        const waves = activeWaves();
         const prevWave = state.wave;
-        nextWave(state);
+        nextWave(state, waves.length);
         if (state.phase === 'playing' && state.wave !== prevWave) {
-          Enemies.spawnWave(scene, WAVES[state.wave - 1], enemies, state.wave);
+          Enemies.spawnWave(scene, waves[state.wave - 1], enemies, state.wave, getDifficultyCfg());
           if (world && typeof world.setAtmosphereForWave === 'function') world.setAtmosphereForWave(state.wave);
-          if (state.wave === 2) triggerBeat('artillery');
+          maybeSpawnCommander(state.wave);
+          if (state.wave === 2) {
+            if (activeMission && activeMission.id === 'humen-1841') triggerBeat('artillery');
+            playRadio('wave2');
+          }
           if (state.wave === 3) playRadio('wave3');
+          if (activeMission && Array.isArray(activeMission.beats)) {
+            for (var bi = 0; bi < activeMission.beats.length; bi++) {
+              var bt = activeMission.beats[bi];
+              if (bt.trigger && bt.trigger.type === 'wave' && bt.trigger.value === state.wave) {
+                triggerBeat(bt.id);
+              }
+            }
+          }
           saveCheckpoint();
           refreshSignalPrompt();
 
-          var midCine = state.wave === 3 ? 'humen-squadron' : (state.wave === 7 ? 'humen-assault' : null);
+          var isHumen = !activeMission || activeMission.id === 'humen-1841';
+          var midCine = isHumen ? (state.wave === 3 ? 'humen-squadron' : (state.wave === 7 ? 'humen-assault' : null)) : null;
+          var nextWDef = waves[state.wave - 1];
+          var nextToast = isHumen
+            ? waveToastText(state.wave)
+            : ((activeMission.shortTitle || activeMission.title) + ' — ' + (nextWDef.phase || ('Fase ' + state.wave)));
           if (midCine && !seenCinematics[midCine]) {
             seenCinematics[midCine] = true;
             setPhase(state, 'intermission');
@@ -944,15 +1304,15 @@
                 HUD.show();
                 requestPointerLock();
                 playWaveHorn();
-                Screens.showIntroToast(waveToastText(state.wave));
-                narrateWave(state.wave);
+                Screens.showIntroToast(nextToast);
+                if (isHumen) narrateWave(state.wave);
                 if (state.wave === 7) triggerBeat('assault');
               },
             });
           } else {
             playWaveHorn();
-            Screens.showIntroToast(waveToastText(state.wave));
-            narrateWave(state.wave);
+            Screens.showIntroToast(nextToast);
+            if (isHumen) narrateWave(state.wave);
           }
         }
       }
@@ -960,6 +1320,11 @@
       decayStreak(dt);
       HUD.tickTimers(dt);
       HUD.setEnemiesRemaining(Enemies.pendingSpawns() + enemies.length);
+      if (typeof HUD.updateBossBar === 'function') {
+        var threat = (typeof Enemies.getPriorityThreat === 'function' ? Enemies.getPriorityThreat(enemies) : null)
+          || (world && typeof world.getActiveNavalThreat === 'function' ? world.getActiveNavalThreat() : null);
+        HUD.updateBossBar(threat);
+      }
       HUD.updateCompass(player.camera ? player.camera.rotation.y : 0, enemies, player.body ? player.body.position : null);
       HUD.updateReloadBar(player.isReloading(), player.getReloadProgress(), state.activeReloadState);
       if (world && typeof world.setFortDamageState === 'function') {
@@ -970,6 +1335,14 @@
           if (world.fireRafts) {
             for (var fri = 0; fri < world.fireRafts.length; fri++) {
               effects.fireColumn(world.fireRafts[fri].mesh.position, dt);
+            }
+          }
+          if (world.navalTargets) {
+            for (var nsi = 0; nsi < world.navalTargets.length; nsi++) {
+              var nsh = world.navalTargets[nsi];
+              if (nsh && (nsh.sunk || (nsh.silencedUntil || 0) > state.time) && nsh.group) {
+                effects.fireColumn({ x: nsh.group.position.x, y: 1.5, z: nsh.group.position.z }, dt, { scale: 1.4 });
+              }
             }
           }
           if (typeof world.getDamageSmokePoints === 'function') {
@@ -1027,6 +1400,13 @@
       renderer: renderer,
       WAVES: WAVES,
       cinematics: typeof Cinematics !== 'undefined' ? Cinematics : null,
+      selectMission: selectMission,
+      resetBattleFieldForMission: resetBattleFieldForMission,
+      beginMission: beginMission,
+      maybeSpawnCommander: maybeSpawnCommander,
+      progressData: progressData,
+      checkMedals: checkMedals,
+      physicsCtx: physicsCtx,
     };
   }
 })();

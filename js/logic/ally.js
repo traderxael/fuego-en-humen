@@ -39,6 +39,13 @@ var AllyLogic = (function () {
   var PATROL_SPEED = 1.6;  // m/s
   var AIM_HEIGHT = 1.15;   // eye offset above the pivot
 
+  var ORDER_CYCLE = ['free', 'focus', 'defend'];
+  var ORDERS = {
+    free: { id: 'free', label: 'Fuego libre', shortLabel: 'Fuego libre' },
+    focus: { id: 'focus', label: 'Concentrar en flanco', shortLabel: 'Flanco' },
+    defend: { id: 'defend', label: 'Defender patio', shortLabel: 'Patio' },
+  };
+
   function toWorld(local, fort) {
     var origin = (fort && fort.position) || { x: 0, y: 0, z: 0 };
     return { x: origin.x + local[0], y: local[1], z: origin.z + local[2] };
@@ -46,11 +53,14 @@ var AllyLogic = (function () {
 
   // Nearest living British soldier inside range and with a clear line of
   // sight. `los(from, to)` returns true when nothing blocks the shot.
-  function pickTarget(from, enemies, los, maxRange) {
+  // Optional `opts`: { order: 'free'|'focus'|'defend', focusX: number }.
+  function pickTarget(from, enemies, los, maxRange, opts) {
     if (!from || !Array.isArray(enemies) || enemies.length === 0) return null;
     var range = maxRange === undefined ? RANGE : maxRange;
+    var order = opts && opts.order ? opts.order : 'free';
+    var focusX = opts && typeof opts.focusX === 'number' ? opts.focusX : 0;
     var best = null;
-    var bestDist = Infinity;
+    var bestScore = Infinity;
     for (var i = 0; i < enemies.length; i++) {
       var enemy = enemies[i];
       if (!enemy || !enemy.position) continue;
@@ -65,10 +75,18 @@ var AllyLogic = (function () {
       var dy = to.y - from.y;
       var dz = to.z - from.z;
       var dist = Math.hypot(dx, dy, dz);
-      if (dist > range || dist >= bestDist) continue;
+      if (dist > range) continue;
+      var score = dist;
+      if (order === 'defend') {
+        if (data.breached || data.aiState === 'climb') score -= 24;
+      } else if (order === 'focus') {
+        if (Math.abs(to.x - focusX) <= 10) score -= 11;
+        if (data.archetype === 'officer' || data.archetype === 'rocketeer') score -= 5;
+      }
+      if (score >= bestScore) continue;
       if (typeof los === 'function' && !los(from, to)) continue;
       best = enemy;
-      bestDist = dist;
+      bestScore = score;
     }
     return best;
   }
@@ -77,8 +95,15 @@ var AllyLogic = (function () {
     return now >= nextAt;
   }
 
+  function nextOrder(current) {
+    var idx = ORDER_CYCLE.indexOf(current);
+    return ORDER_CYCLE[(idx + 1) % ORDER_CYCLE.length];
+  }
+
   return {
     ALLY_DEFS: ALLY_DEFS,
+    ORDERS: ORDERS,
+    ORDER_CYCLE: ORDER_CYCLE,
     RANGE: RANGE,
     DAMAGE: DAMAGE,
     FIRE_COOLDOWN: FIRE_COOLDOWN,
@@ -88,6 +113,7 @@ var AllyLogic = (function () {
     toWorld: toWorld,
     pickTarget: pickTarget,
     canFire: canFire,
+    nextOrder: nextOrder,
   };
 })();
 

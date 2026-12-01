@@ -40,8 +40,140 @@ var Screens = (function () {
       briefBody: document.getElementById('brief-body'),
       briefFacts: document.getElementById('brief-facts'),
       victoryTitle: document.querySelector('#victory-screen .screen-title'),
+      victoryNote: document.getElementById('victory-historical-note'),
+      btnNextBattle: document.getElementById('btn-next-battle'),
+      btnMenuReturn: document.getElementById('btn-menu-return'),
+      campaignGrid: document.getElementById('campaign-selector'),
+      difficultyPicker: document.getElementById('difficulty-picker'),
+      codexDialog: document.getElementById('codex-dialog'),
+      codexContent: document.getElementById('codex-content'),
+      codexMedalsCount: document.getElementById('codex-medals-count'),
     };
     return els;
+  }
+
+  var lightDismissBound = false;
+  function ensureDialogLightDismissFallback(dialog) {
+    if (lightDismissBound || !dialog || typeof HTMLDialogElement === 'undefined') return;
+    lightDismissBound = true;
+    if (!('closedBy' in HTMLDialogElement.prototype)) {
+      var outside = function (ev) {
+        var r = dialog.getBoundingClientRect();
+        return ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom;
+      };
+      var pressedOutside = false;
+      dialog.addEventListener('pointerdown', function (ev) { pressedOutside = outside(ev); });
+      dialog.addEventListener('pointerup', function (ev) { if (pressedOutside && outside(ev)) dialog.close(); });
+    }
+    dialog.addEventListener('close', function () {
+      dialog.returnValue = '';
+    });
+  }
+
+  function renderCampaignSelector(missions, activeId, progress, onSelect) {
+    var e = cache();
+    if (!e || !e.campaignGrid || !Array.isArray(missions)) return;
+    e.campaignGrid.innerHTML = '';
+    var doneMap = (progress && progress.completed) || {};
+    var scoreMap = (progress && progress.bestScores) || {};
+    for (var i = 0; i < missions.length; i++) {
+      (function (m) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'campaign-card' + (m.id === activeId ? ' is-active' : '') + (doneMap[m.id] ? ' is-done' : '');
+        btn.setAttribute('data-mission-id', m.id);
+        var isSecondWar = (m.war || '').indexOf('Segunda') !== -1;
+        var badge = doneMap[m.id]
+          ? '<span class="cc-badge cc-done">✓ ' + (scoreMap[m.id] || 0) + ' pts</span>'
+          : '<span class="cc-badge">' + (m.waves ? m.waves.length : 10) + ' fases</span>';
+        btn.innerHTML = '<div class="cc-top"><span class="cc-war ' + (isSecondWar ? 'cc-war-2' : '') + '">'
+          + (isSecondWar ? '2.ª Guerra' : '1.ª Guerra') + '</span>' + badge + '</div>'
+          + '<div class="cc-title">' + (m.shortTitle || m.title) + '</div>'
+          + '<div class="cc-date">' + (m.date || '') + '</div>';
+        btn.addEventListener('click', function () {
+          if (typeof onSelect === 'function') onSelect(m.id);
+        });
+        e.campaignGrid.appendChild(btn);
+      })(missions[i]);
+    }
+  }
+
+  function renderDifficultyPicker(activeDiff, onSelect) {
+    var e = cache();
+    if (!e || !e.difficultyPicker) return;
+    var btns = e.difficultyPicker.querySelectorAll('[data-difficulty]');
+    for (var i = 0; i < btns.length; i++) {
+      var b = btns[i];
+      var d = b.getAttribute('data-difficulty');
+      b.classList.toggle('is-active', d === activeDiff);
+      if (!b.dataset.bound) {
+        b.dataset.bound = '1';
+        b.addEventListener('click', (function (diffId) {
+          return function () {
+            if (typeof onSelect === 'function') onSelect(diffId);
+          };
+        })(d));
+      }
+    }
+  }
+
+  function openCodexDialog(codexEntries, medals, progress, initialTab) {
+    var e = cache();
+    if (!e || !e.codexDialog || !e.codexContent) return;
+    ensureDialogLightDismissFallback(e.codexDialog);
+    var unlocked = (progress && progress.medals) || {};
+    var unlockedCount = Object.keys(unlocked).length;
+    if (e.codexMedalsCount) {
+      e.codexMedalsCount.textContent = unlockedCount + '/' + ((medals && medals.length) || 10);
+    }
+
+    function renderTab(tab) {
+      var tabs = e.codexDialog.querySelectorAll('[data-codex-tab]');
+      for (var t = 0; t < tabs.length; t++) {
+        tabs[t].classList.toggle('is-active', tabs[t].getAttribute('data-codex-tab') === tab);
+      }
+      e.codexContent.innerHTML = '';
+      if (tab === 'medals') {
+        var grid = document.createElement('div');
+        grid.className = 'medals-grid';
+        var list = medals || [];
+        for (var i = 0; i < list.length; i++) {
+          var m = list[i];
+          var isUnlocked = !!unlocked[m.id];
+          var card = document.createElement('div');
+          card.className = 'medal-card' + (isUnlocked ? ' is-unlocked' : ' is-locked');
+          card.innerHTML = '<div class="medal-icon">' + (m.icon || '★') + '</div>'
+            + '<div class="medal-info"><div class="medal-name">' + m.title + '</div>'
+            + '<div class="medal-desc">' + m.desc + '</div></div>'
+            + '<div class="medal-status">' + (isUnlocked ? 'Desbloqueada' : 'Bloqueada') + '</div>';
+          grid.appendChild(card);
+        }
+        e.codexContent.appendChild(grid);
+      } else {
+        var entries = codexEntries || [];
+        for (var j = 0; j < entries.length; j++) {
+          var item = entries[j];
+          var art = document.createElement('article');
+          art.className = 'codex-entry';
+          art.innerHTML = '<div class="codex-cat">' + (item.category || '') + '</div>'
+            + '<h2 class="codex-entry-title">' + (item.title || '') + '</h2>'
+            + '<p class="codex-entry-body">' + (item.body || '') + '</p>'
+            + '<div class="codex-entry-src">' + (item.source || '') + '</div>';
+          e.codexContent.appendChild(art);
+        }
+      }
+    }
+
+    var tabBtns = e.codexDialog.querySelectorAll('[data-codex-tab]');
+    for (var ti = 0; ti < tabBtns.length; ti++) {
+      tabBtns[ti].onclick = (function (tb) {
+        return function () { renderTab(tb.getAttribute('data-codex-tab')); };
+      })(tabBtns[ti]);
+    }
+    renderTab(initialTab || 'codex');
+    if (typeof e.codexDialog.showModal === 'function' && !e.codexDialog.open) {
+      e.codexDialog.showModal();
+    }
   }
 
   function setVisible(el, visible) {
@@ -152,7 +284,38 @@ var Screens = (function () {
       else e.victoryRecordBadge.classList.add('hidden');
     }
     if (e.victoryTitle) {
-      e.victoryTitle.innerHTML = 'Resististe hasta el último.<br />Humen cayó: el parte de 1841 no dice otra cosa.';
+      if (stats.missionId === 'taku-1859') {
+        e.victoryTitle.innerHTML = '¡Victoria histórica en los Fuertes de Taku!<br />Las cañoneras británicas retroceden por el río Hai.';
+      } else if (stats.missionTitle) {
+        e.victoryTitle.innerHTML = 'Resististe hasta el último.<br />' + stats.missionTitle + ' queda en la memoria.';
+      } else {
+        e.victoryTitle.innerHTML = 'Resististe hasta el último.<br />Humen cayó: el parte de 1841 no dice otra cosa.';
+      }
+    }
+    if (e.victoryNote) {
+      if (stats.missionId === 'taku-1859') {
+        e.victoryNote.textContent = '25 de junio de 1859: Sengge Rinchen hundió las cañoneras HMS Plover, Lee y Kestrel. En agosto de 1860, una expedición anglo-francesa mucho mayor regresaría con artillería rayada Armstrong.';
+        e.victoryNote.classList.remove('hidden');
+      } else {
+        e.victoryNote.classList.add('hidden');
+      }
+    }
+    if (e.btnNextBattle) {
+      if (stats.nextMission) {
+        e.btnNextBattle.textContent = 'Siguiente: ' + (stats.nextMission.shortTitle || stats.nextMission.title) + ' ▸';
+        e.btnNextBattle.classList.remove('hidden');
+        e.btnNextBattle.onclick = function () {
+          if (typeof stats.onNextMission === 'function') stats.onNextMission(stats.nextMission.id);
+        };
+      } else {
+        e.btnNextBattle.classList.add('hidden');
+      }
+    }
+    if (e.btnMenuReturn) {
+      e.btnMenuReturn.onclick = function () {
+        if (typeof stats.onReturnMenu === 'function') stats.onReturnMenu();
+        else window.location.reload();
+      };
     }
     setVisible(e.victory, true);
   }
@@ -213,6 +376,9 @@ var Screens = (function () {
     setBestRecord: setBestRecord,
     detectDefeatCause: detectDefeatCause,
     showIntroToast: showIntroToast,
+    renderCampaignSelector: renderCampaignSelector,
+    renderDifficultyPicker: renderDifficultyPicker,
+    openCodexDialog: openCodexDialog,
   };
 })();
 

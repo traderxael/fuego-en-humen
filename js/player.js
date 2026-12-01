@@ -77,6 +77,11 @@ var createPlayer = (function () {
       : (typeof require !== 'undefined' ? require('./logic/config').COMBAT : null) || {
         activeReloadJamPenalty: 0.35,
       };
+    var GRENADE_CFG = (typeof GRENADE !== 'undefined')
+      ? GRENADE
+      : (typeof require !== 'undefined' ? require('./logic/config').GRENADE : null) || {
+        damage: 115, blastRadius: 5.8, cooldown: 14, killsToRecharge: 3, maxCharges: 2, initialCharges: 2, speed: 23, fuse: 2.2,
+      };
     var yaw = 0;
     var pitch = 0;
     var pitchKick = 0;
@@ -426,8 +431,108 @@ var createPlayer = (function () {
       if (!medicalStations[mi].userData.cooldownUntil) medicalStations[mi].userData.cooldownUntil = 0;
     }
     var activeMedStation = null;
+    var activeLadder = null;
     var wasHealing = false;
     var pendingHealAmount = 0;
+
+    function updateLadderChoice() {
+      var ladders = world && Array.isArray(world.ladders) ? world.ladders : [];
+      if (!ladders.length) { activeLadder = null; return; }
+      var eye = camera.position;
+      var fortZ = (world && world.fort && world.fort.position) ? world.fort.position.z : 20;
+      var wallZ = fortZ - 14;
+      var best = null;
+      var bestDist = 3.8;
+      for (var i = 0; i < ladders.length; i++) {
+        var lad = ladders[i];
+        if (!lad || !lad.visible) continue;
+        var lx = lad.position.x;
+        var dist = Math.hypot(lx - eye.x, wallZ - eye.z);
+        if (dist <= bestDist && eye.y >= 1.4) {
+          best = lad;
+          bestDist = dist;
+        }
+      }
+      activeLadder = best;
+    }
+
+    function knockDownLadder() {
+      if (state.phase !== 'playing' || !activeLadder) return false;
+      var now = state.time || 0;
+      var lx = activeLadder.position.x;
+      activeLadder.visible = false;
+      if (!activeLadder.userData) activeLadder.userData = {};
+      activeLadder.userData.knockedUntil = now + 8.0;
+      activeLadder = null;
+      sfxCall('parry');
+      if (effects && typeof effects.addShake === 'function') effects.addShake(0.24);
+      recoilZSpring.vel -= 1.4;
+      recoilPitchSpring.vel += 1.6;
+      if (state.stats) state.stats.laddersKnocked = (state.stats.laddersKnocked || 0) + 1;
+      if (typeof hooks.onLadderKnocked === 'function') hooks.onLadderKnocked(lx);
+      return true;
+    }
+
+    function throwGrenade() {
+      if (state.phase !== 'playing' || isHealing()) return false;
+      if ((state.grenades || 0) <= 0) return false;
+      if (typeof physics.fireGrenade !== 'function') return false;
+      var now = state.time || 0;
+      state.grenades = Math.max(0, (state.grenades || 0) - 1);
+      if ((state.grenadeCooldownUntil || 0) <= now) {
+        state.grenadeCooldownUntil = now + (GRENADE_CFG.cooldown || 14);
+      }
+      if (typeof camera.updateMatrixWorld === 'function') camera.updateMatrixWorld(true);
+      camera.getWorldDirection(forwardVec);
+      rightVec.set(-forwardVec.z, 0, forwardVec.x);
+      var from = {
+        x: camera.position.x + forwardVec.x * 0.65 + rightVec.x * 0.16,
+        y: camera.position.y - 0.08,
+        z: camera.position.z + forwardVec.z * 0.65 + rightVec.z * 0.16,
+      };
+      physics.fireGrenade({
+        from: from,
+        dir: { x: forwardVec.x, y: forwardVec.y, z: forwardVec.z },
+        speed: GRENADE_CFG.speed || 23,
+        damage: GRENADE_CFG.damage || 115,
+        blastRadius: GRENADE_CFG.blastRadius || 5.8,
+        fuse: GRENADE_CFG.fuse || 2.2,
+        owner: 'player',
+      });
+      sfxCall('grenadeFuse');
+      sfxCall('swish');
+      recoilPitchSpring.vel += 2.6;
+      recoilZSpring.vel -= 1.2;
+      if (typeof hooks.onGrenadeThrow === 'function') hooks.onGrenadeThrow(state.grenades);
+      return true;
+    }
+
+    function notifyGrenadeKill() {
+      var maxG = GRENADE_CFG.maxCharges || 2;
+      if ((state.grenades || 0) >= maxG) {
+        state.grenadeRechargeKills = 0;
+        return false;
+      }
+      state.grenadeRechargeKills = (state.grenadeRechargeKills || 0) + 1;
+      if (state.grenadeRechargeKills >= (GRENADE_CFG.killsToRecharge || 3)) {
+        state.grenadeRechargeKills = 0;
+        state.grenades = Math.min(maxG, (state.grenades || 0) + 1);
+        state.grenadeCooldownUntil = state.grenades < maxG ? (state.time || 0) + (GRENADE_CFG.cooldown || 14) : 0;
+        return true;
+      }
+      return false;
+    }
+
+    function cycleAllyOrder() {
+      if (state.phase !== 'playing') return null;
+      if (typeof camera.updateMatrixWorld === 'function') camera.updateMatrixWorld(true);
+      camera.getWorldDirection(forwardVec);
+      var focusX = Math.max(-20, Math.min(20, camera.position.x + forwardVec.x * 24));
+      if (typeof hooks.onCycleAllyOrder === 'function') {
+        return hooks.onCycleAllyOrder(focusX);
+      }
+      return null;
+    }
 
     function updateCannonChoice(dt) {
       var eye = camera.position;
@@ -527,6 +632,10 @@ var createPlayer = (function () {
       var now = state.time || 0;
       if (isHealing()) {
         hudHints('Vendando heridas…');
+        return;
+      }
+      if (activeLadder) {
+        hudHints('E — Derribar escala de asalto');
         return;
       }
       if (activeCannon) {
@@ -749,7 +858,9 @@ var createPlayer = (function () {
       else if (e.code === 'Digit1' || e.code === 'Numpad1') switchWeapon(1);
       else if (e.code === 'Digit2' || e.code === 'Numpad2') switchWeapon(2);
       else if (e.code === 'Digit3' || e.code === 'Numpad3') switchWeapon(3);
-      else if (e.code === 'KeyE') { if (!fireCannon() && !fireJingal()) useMedkit(true); }
+      else if (e.code === 'KeyE') { if (!knockDownLadder() && !fireCannon() && !fireJingal()) useMedkit(true); }
+      else if (e.code === 'KeyQ') throwGrenade();
+      else if (e.code === 'KeyF') cycleAllyOrder();
       else if (e.code === 'KeyH') useMedkit(true);
       else if (e.code === 'Space') {
         jumpQueued = true;
@@ -1315,6 +1426,20 @@ var createPlayer = (function () {
         vmSabre.userData.tassel.rotation.x = Math.min(0.55, Math.abs(tasselAngle) * 0.35 + (sprinting ? 0.3 : 0));
       }
 
+      // Passive Huopao grenade recharge over time.
+      var maxGrenades = GRENADE_CFG.maxCharges || 2;
+      if (state.phase === 'playing' && (state.grenades || 0) < maxGrenades) {
+        var gNow = state.time || 0;
+        if (!state.grenadeCooldownUntil || state.grenadeCooldownUntil <= 0) {
+          state.grenadeCooldownUntil = gNow + (GRENADE_CFG.cooldown || 14);
+        } else if (gNow >= state.grenadeCooldownUntil) {
+          state.grenades = Math.min(maxGrenades, (state.grenades || 0) + 1);
+          state.grenadeRechargeKills = 0;
+          state.grenadeCooldownUntil = state.grenades < maxGrenades ? gNow + (GRENADE_CFG.cooldown || 14) : 0;
+        }
+      }
+
+      updateLadderChoice();
       updateCannonChoice(dt);
       updateJingalChoice(dt);
       updateMedicalChoice();
@@ -1427,6 +1552,10 @@ var createPlayer = (function () {
       switchWeapon: switchWeapon,
       fireCannon: fireCannon,
       fireJingal: fireJingal,
+      throwGrenade: throwGrenade,
+      knockDownLadder: knockDownLadder,
+      cycleAllyOrder: cycleAllyOrder,
+      notifyGrenadeKill: notifyGrenadeKill,
       resolveIncomingMelee: resolveIncomingMelee,
       setTrabucoModel: setTrabucoModel,
       applySettings: applySettings,
@@ -1451,6 +1580,7 @@ var createPlayer = (function () {
       isGrounded: function () { return lastGrounded; },
       getActiveCannon: function () { return activeCannon; },
       getActiveJingal: function () { return activeJingal; },
+      getActiveLadder: function () { return activeLadder; },
     };
 
     syncViewmodel();

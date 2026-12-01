@@ -59,6 +59,30 @@ var Effects = (function () {
     var muzzleLightMaxLife = 0.08;
     var muzzleLightPeak = 0;
 
+    // Persistent impact crater ring-buffer pool (24 max, zero memory leaks).
+    var MAX_CRATERS = 24;
+    var craters = [];
+    var craterCursor = 0;
+    var craterGeo = new THREE.CircleGeometry(1, 14);
+    var craterMat = new THREE.MeshBasicMaterial({
+      color: 0x1c1712,
+      transparent: true,
+      opacity: 0.62,
+      depthWrite: false,
+    });
+    for (var cri = 0; cri < MAX_CRATERS; cri++) {
+      var cm = new THREE.Mesh(craterGeo, craterMat);
+      cm.rotation.x = -Math.PI / 2;
+      cm.visible = false;
+      cm.renderOrder = 1;
+      scene.add(cm);
+      craters.push(cm);
+    }
+
+    // Active telegraphed naval-broadside warning rings.
+    var telegraphRings = [];
+    var ringGeo = new THREE.RingGeometry(0.76, 1.0, 28);
+
     // Reusable crescent ribbon mesh for Qing saber slash arcs (zero lights, zero per-swing allocation).
     var slashGroup = new THREE.Group();
     slashGroup.visible = false;
@@ -221,6 +245,22 @@ var Effects = (function () {
           slashMesh.scale.set(sScale, sScale, 1);
           slashMat.opacity = 0.44 * Math.sin(Math.min(1, sProg * 1.15) * Math.PI) * (1 - sProg * 0.45);
         }
+      }
+
+      // Update naval broadside warning telegraph rings.
+      for (var tri = telegraphRings.length - 1; tri >= 0; tri--) {
+        var tr = telegraphRings[tri];
+        tr.life -= dt;
+        if (tr.life <= 0) {
+          scene.remove(tr.mesh);
+          tr.mat.dispose();
+          telegraphRings.splice(tri, 1);
+          continue;
+        }
+        var prog = 1 - tr.life / Math.max(0.05, tr.maxLife);
+        var rad = tr.radius * (1.15 - prog * 0.55);
+        tr.mesh.scale.set(rad, rad, 1);
+        tr.mat.opacity = (0.35 + 0.45 * Math.abs(Math.sin(prog * Math.PI * 5))) * (1 - prog * 0.25);
       }
 
       var pools = [softPool, glowPool];
@@ -809,6 +849,10 @@ var Effects = (function () {
 
     var ballGeom = new THREE.SphereGeometry(0.16, 8, 6);
     var ballMat = new THREE.MeshStandardMaterial({ color: 0x2a2a2c, roughness: 0.5, metalness: 0.6 });
+    var grenadeGeom = new THREE.SphereGeometry(0.15, 10, 8);
+    var grenadeMat = new THREE.MeshStandardMaterial({ color: 0x3b3528, roughness: 0.72, metalness: 0.2 });
+    var fuseTipGeom = new THREE.SphereGeometry(0.055, 6, 5);
+    var fuseTipMat = new THREE.MeshBasicMaterial({ color: 0xff9a2e });
 
     function cannonball(point) {
       var mesh = new THREE.Mesh(ballGeom, ballMat);
@@ -816,6 +860,85 @@ var Effects = (function () {
       mesh.castShadow = false;
       scene.add(mesh);
       return mesh;
+    }
+
+    function grenadeMesh(point) {
+      var grp = new THREE.Group();
+      var bodyM = new THREE.Mesh(grenadeGeom, grenadeMat);
+      var fuseM = new THREE.Mesh(fuseTipGeom, fuseTipMat);
+      fuseM.position.set(0, 0.16, 0);
+      grp.add(bodyM, fuseM);
+      grp.position.set(point.x, point.y, point.z);
+      scene.add(grp);
+      return grp;
+    }
+
+    function addCrater(point, radius) {
+      if (!point) return;
+      var cm = craters[craterCursor % craters.length];
+      craterCursor++;
+      var r = radius || 1.5;
+      cm.position.set(point.x, Math.max(0.035, (point.y || 0) + 0.035), point.z);
+      cm.scale.set(r, r, 1);
+      cm.rotation.z = Math.random() * Math.PI * 2;
+      cm.visible = true;
+    }
+
+    function clearCraters() {
+      for (var i = 0; i < craters.length; i++) craters[i].visible = false;
+      craterCursor = 0;
+      for (var ti = telegraphRings.length - 1; ti >= 0; ti--) {
+        scene.remove(telegraphRings[ti].mesh);
+        telegraphRings[ti].mat.dispose();
+      }
+      telegraphRings.length = 0;
+    }
+
+    function telegraphRing(point, duration, radius) {
+      if (!point) return;
+      var mat = new THREE.MeshBasicMaterial({
+        color: 0xff5a32,
+        transparent: true,
+        opacity: 0.75,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      var mesh = new THREE.Mesh(ringGeo, mat);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.position.set(point.x, Math.max(0.08, (point.y || 0) + 0.08), point.z);
+      var r = radius || 3.8;
+      mesh.scale.set(r, r, 1);
+      scene.add(mesh);
+      telegraphRings.push({
+        mesh: mesh,
+        mat: mat,
+        life: duration || 1.35,
+        maxLife: duration || 1.35,
+        radius: r,
+      });
+    }
+
+    function waterSplash(point) {
+      if (!point) return;
+      for (var i = 0; i < 16; i++) {
+        puff(
+          point.x + (Math.random() - 0.5) * 1.4,
+          0.15,
+          point.z + (Math.random() - 0.5) * 1.4,
+          (Math.random() - 0.5) * 3.4,
+          3.8 + Math.random() * 5.2,
+          (Math.random() - 0.5) * 3.4,
+          {
+            life: 0.85 + Math.random() * 0.55,
+            scale: 0.42 + Math.random() * 0.45,
+            grow: 1.5,
+            gravity: 6.5,
+            drag: 0.6,
+            color: i % 3 === 0 ? 0xffffff : 0xcce8fa,
+            opacity: 0.72,
+          }
+        );
+      }
     }
 
     function removeCannonball(mesh) {
@@ -871,6 +994,11 @@ var Effects = (function () {
       setQuality: setQuality,
       trail: trail,
       cannonball: cannonball,
+      grenadeMesh: grenadeMesh,
+      addCrater: addCrater,
+      clearCraters: clearCraters,
+      telegraphRing: telegraphRing,
+      waterSplash: waterSplash,
       removeCannonball: removeCannonball,
       debrisMesh: debrisMesh,
       update: update,

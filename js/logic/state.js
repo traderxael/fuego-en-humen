@@ -9,6 +9,7 @@ var logicConfig = (typeof module !== 'undefined' && module.exports)
     WEAPONS: WEAPONS,
     WAVES: WAVES,
     MEDKIT: (typeof MEDKIT !== 'undefined' ? MEDKIT : null),
+    GRENADE: (typeof GRENADE !== 'undefined' ? GRENADE : null),
   };
 
 var LEGAL_TRANSITIONS = {
@@ -20,13 +21,23 @@ var LEGAL_TRANSITIONS = {
   defeat: [],
 };
 
-function createGameState() {
+function createGameState(opts) {
+  var o = opts || {};
   var initialMedkits = (logicConfig.MEDKIT && typeof logicConfig.MEDKIT.initialCharges === 'number')
     ? logicConfig.MEDKIT.initialCharges
     : 2;
+  var initialGrenades = (logicConfig.GRENADE && typeof logicConfig.GRENADE.initialCharges === 'number')
+    ? logicConfig.GRENADE.initialCharges
+    : 2;
+  var totalWaves = (typeof o.totalWaves === 'number' && o.totalWaves > 0)
+    ? o.totalWaves
+    : logicConfig.WAVES.length;
   return {
     phase: 'menu',
     wave: 1,
+    totalWaves: totalWaves,
+    missionId: o.missionId || 'humen-1841',
+    difficulty: o.difficulty || 'veteran',
     playerHp: logicConfig.PLAYER_HP,
     fortIntegrity: logicConfig.FORT_INTEGRITY,
     score: 0,
@@ -34,6 +45,10 @@ function createGameState() {
     reloadingUntil: 0,
     medkits: initialMedkits,
     healingUntil: 0,
+    grenades: initialGrenades,
+    grenadeRechargeKills: 0,
+    grenadeCooldownUntil: 0,
+    allyOrder: 'free',
     crouching: false,
     blocking: false,
     activeReloadState: 'idle',
@@ -46,6 +61,11 @@ function createGameState() {
       cannonsFired: 0,
       jingalsFired: 0,
       bestStreak: 1,
+      laddersKnocked: 0,
+      barrelsDetonated: 0,
+      grenadeKills: 0,
+      shipsDamaged: 0,
+      officersKilled: 0,
     },
   };
 }
@@ -57,8 +77,11 @@ function setPhase(state, phase) {
   return true;
 }
 
-function nextWave(state) {
-  if (state.wave >= logicConfig.WAVES.length) {
+function nextWave(state, totalWaves) {
+  var maxWaves = (typeof totalWaves === 'number' && totalWaves > 0)
+    ? totalWaves
+    : (state.totalWaves || logicConfig.WAVES.length);
+  if (state.wave >= maxWaves) {
     state.phase = 'victory';
     return state;
   }

@@ -7,9 +7,12 @@
 
 var HUD = (function () {
   var els = null;
-  var last = { hp: null, fort: null, wave: null, ammo: null, stance: null, enemies: null, score: null, mission: null, objective: null, streak: null, medkit: null };
+  var last = { hp: null, fort: null, wave: null, ammo: null, stance: null, enemies: null, score: null, mission: null, objective: null, streak: null, medkit: null, grenade: null, allyOrder: null };
   var MAX_HP = (typeof PLAYER_HP !== 'undefined') ? PLAYER_HP : 100;
   var MAX_FORT = (typeof FORT_INTEGRITY !== 'undefined') ? FORT_INTEGRITY : 100;
+  var killfeedItems = [];
+  var medalQueue = [];
+  var medalTimer = 0;
 
   function cache() {
     if (els || typeof document === 'undefined') return els;
@@ -22,10 +25,17 @@ var HUD = (function () {
       fortText: document.getElementById('hud-fort'),
       waveText: document.getElementById('hud-wave'),
       enemiesText: document.getElementById('hud-enemies'),
+      bossBar: document.getElementById('hud-boss-bar'),
+      bossLabel: document.getElementById('hud-boss-label'),
+      bossFill: document.getElementById('hud-boss-fill'),
+      killfeed: document.getElementById('hud-killfeed'),
+      medalToast: document.getElementById('hud-medal-toast'),
       compassTrack: document.getElementById('hud-compass-track'),
       compassMarkers: document.getElementById('hud-compass-markers'),
       ammoText: document.getElementById('hud-ammo'),
       stanceText: document.getElementById('hud-stance'),
+      grenadeText: document.getElementById('hud-grenade'),
+      allyOrderText: document.getElementById('hud-ally-order'),
       reloadBar: document.getElementById('reload-bar'),
       reloadCursor: document.getElementById('reload-cursor'),
       hudBadge: document.getElementById('hud-badge'),
@@ -44,6 +54,23 @@ var HUD = (function () {
       hudEl: document.getElementById('hud'),
     };
     return els;
+  }
+
+  function resetCache() {
+    for (var k in last) last[k] = null;
+    killfeedItems.length = 0;
+    medalQueue.length = 0;
+    medalTimer = 0;
+    radioTimer = 0;
+    beatTimer = 0;
+    calloutTimer = 0;
+    var e = cache();
+    if (e && e.killfeed) e.killfeed.innerHTML = '';
+    if (e && e.bossBar) e.bossBar.classList.add('hidden');
+    if (e && e.medalToast) e.medalToast.classList.add('hidden');
+    if (e && e.beatCard) e.beatCard.classList.add('hidden');
+    if (e && e.radioLine) e.radioLine.classList.add('hidden');
+    if (e && e.hudBadge) e.hudBadge.classList.add('hidden');
   }
 
   function setBar(bar, ratio) {
@@ -81,10 +108,14 @@ var HUD = (function () {
     }
 
     var wave = state.wave || 1;
-    if (wave !== last.wave) {
-      last.wave = wave;
-      var total = (typeof WAVES !== 'undefined' && WAVES.length) ? WAVES.length : 3;
-      var def = (typeof WAVES !== 'undefined') ? WAVES[wave - 1] : null;
+    var activeWaves = Array.isArray(state.missionWaves) && state.missionWaves.length
+      ? state.missionWaves
+      : (typeof WAVES !== 'undefined' ? WAVES : []);
+    var total = state.totalWaves || activeWaves.length || 3;
+    var waveKey = (state.missionId || 'humen') + ':' + wave + '/' + total;
+    if (waveKey !== last.wave) {
+      last.wave = waveKey;
+      var def = activeWaves[wave - 1] || null;
       if (e.waveText) {
         e.waveText.textContent = def && def.phase
           ? def.phase + ' · ' + wave + '/' + total
@@ -133,6 +164,32 @@ var HUD = (function () {
         e.medkitText.textContent = healing ? 'Vendando herida…' : 'Botiquín [H] ×' + medkits;
       }
     }
+
+    var grenades = typeof state.grenades === 'number' ? state.grenades : 2;
+    var maxG = (typeof GRENADE !== 'undefined' && GRENADE.maxCharges) ? GRENADE.maxCharges : 2;
+    var gRem = (grenades < maxG && (state.grenadeCooldownUntil || 0) > (state.time || 0))
+      ? Math.ceil(state.grenadeCooldownUntil - (state.time || 0))
+      : 0;
+    var grenKey = grenades + ':' + gRem;
+    if (grenKey !== last.grenade) {
+      last.grenade = grenKey;
+      if (e.grenadeText) {
+        e.grenadeText.textContent = grenades > 0
+          ? '[Q] Huopao ×' + grenades + (gRem > 0 ? ' (+1 en ' + gRem + 's)' : '')
+          : '[Q] Huopao recargando (' + gRem + 's)';
+      }
+    }
+
+    var orderId = state.allyOrder || 'free';
+    if (orderId !== last.allyOrder) {
+      last.allyOrder = orderId;
+      if (e.allyOrderText) {
+        var orderLabel = orderId === 'focus' ? 'Concentrar flanco'
+          : (orderId === 'defend' ? 'Defender patio' : 'Fuego libre');
+        e.allyOrderText.textContent = '[F] Guarnición: ' + orderLabel;
+      }
+    }
+
     try { if (e.hudEl) { var low = hp > 0 && hp / MAX_HP <= 0.3; e.hudEl.classList.toggle('hud-low-hp', low); } } catch (err) { }
   }
 
@@ -354,7 +411,78 @@ var HUD = (function () {
     beatTimer = seconds || 9;
   }
 
+  function renderKillfeed() {
+    var e = cache();
+    if (!e || !e.killfeed) return;
+    e.killfeed.innerHTML = '';
+    for (var i = 0; i < killfeedItems.length; i++) {
+      var item = killfeedItems[i];
+      var row = document.createElement('div');
+      row.className = 'kf-item kf-' + (item.kind || 'player');
+      row.textContent = item.text;
+      e.killfeed.appendChild(row);
+    }
+  }
+
+  function pushKillfeed(text, kind) {
+    if (!text) return;
+    killfeedItems.push({ text: text, kind: kind || 'player', ttl: 4.5 });
+    while (killfeedItems.length > 4) killfeedItems.shift();
+    renderKillfeed();
+  }
+
+  function updateBossBar(threat) {
+    var e = cache();
+    if (!e || !e.bossBar) return;
+    if (!threat || !(threat.hp > 0)) {
+      e.bossBar.classList.add('hidden');
+      return;
+    }
+    e.bossBar.classList.remove('hidden');
+    if (e.bossLabel) e.bossLabel.textContent = threat.label || 'Amenaza prioritaria';
+    if (e.bossFill) {
+      var pct = Math.max(0, Math.min(1, threat.hp / Math.max(1, threat.maxHp || threat.hp))) * 100;
+      e.bossFill.style.width = pct.toFixed(1) + '%';
+    }
+  }
+
+  function showMedalToast(medal) {
+    if (!medal) return;
+    medalQueue.push(medal);
+    if (medalTimer <= 0) drainMedalQueue();
+  }
+
+  function drainMedalQueue() {
+    var e = cache();
+    if (!e || !e.medalToast) return;
+    if (!medalQueue.length) {
+      e.medalToast.classList.add('hidden');
+      medalTimer = 0;
+      return;
+    }
+    var m = medalQueue.shift();
+    e.medalToast.innerHTML = '<span class="medal-toast-icon">' + (m.icon || '★') + '</span>'
+      + '<span class="medal-toast-body"><strong>Medalla: ' + (m.title || '') + '</strong><span>' + (m.desc || '') + '</span></span>';
+    e.medalToast.classList.remove('hidden');
+    medalTimer = 4.4;
+  }
+
   function tickTimers(dt) {
+    if (killfeedItems.length) {
+      var dirty = false;
+      for (var ki = killfeedItems.length - 1; ki >= 0; ki--) {
+        killfeedItems[ki].ttl -= dt;
+        if (killfeedItems[ki].ttl <= 0) {
+          killfeedItems.splice(ki, 1);
+          dirty = true;
+        }
+      }
+      if (dirty) renderKillfeed();
+    }
+    if (medalTimer > 0) {
+      medalTimer -= dt;
+      if (medalTimer <= 0) drainMedalQueue();
+    }
     if (radioTimer > 0) {
       radioTimer -= dt;
       if (radioTimer <= 0) {
@@ -390,12 +518,16 @@ var HUD = (function () {
 
   return {
     updateHUD: updateHUD,
+    resetCache: resetCache,
     show: show,
     hide: hide,
     flashHit: flashHit,
     showCallout: showCallout,
     showDamageDirection: showDamageDirection,
     setEnemiesRemaining: setEnemiesRemaining,
+    pushKillfeed: pushKillfeed,
+    updateBossBar: updateBossBar,
+    showMedalToast: showMedalToast,
     updateReloadBar: updateReloadBar,
     updateCompass: updateCompass,
     flashDamage: flashDamage,

@@ -28,10 +28,51 @@ var buildWorld = (function () {
     sun.shadow.camera.far = 180;
     scene.add(sun);
 
+    // --- Procedural ground texture (offline Canvas, safe in Node fake-canvas) ---
+    function makeGroundTexture() {
+      if (typeof document === 'undefined') return null;
+      var canvas = document.createElement('canvas');
+      canvas.width = 256;
+      canvas.height = 256;
+      var ctx = canvas.getContext && canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.fillStyle = '#e8e2d5';
+      ctx.fillRect(0, 0, 256, 256);
+      // Soft wind-blown sand / mud strata bands
+      for (var y = 0; y < 256; y += 8) {
+        ctx.fillStyle = (y % 16 === 0) ? 'rgba(130, 110, 82, 0.08)' : 'rgba(255, 250, 238, 0.07)';
+        ctx.fillRect(0, y, 256, 4);
+      }
+      // Deterministic pebble & grit speckles
+      var seed = 1841;
+      for (var p = 0; p < 520; p++) {
+        seed = (seed * 16807) % 2147483647;
+        var px = seed % 256;
+        seed = (seed * 16807) % 2147483647;
+        var py = seed % 256;
+        var sz = (p % 7 === 0) ? 4 : 2;
+        ctx.fillStyle = (p % 3 === 0) ? 'rgba(90, 74, 52, 0.14)' : 'rgba(255, 252, 240, 0.11)';
+        ctx.fillRect(px, py, sz, sz);
+      }
+      var tex = new THREE.CanvasTexture(canvas);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(16, 10);
+      return tex;
+    }
+
+    var sandTex = makeGroundTexture();
+    var dirtTex = sandTex ? sandTex.clone() : null;
+    if (dirtTex) {
+      dirtTex.repeat.set(5, 4);
+      dirtTex.needsUpdate = true;
+    }
+
     // --- Ground: sandy beach strip + inland dirt ---
+    var sandMat = new THREE.MeshStandardMaterial({ color: 0xe3cd9a, map: sandTex || null, roughness: 1.0 });
     var sand = new THREE.Mesh(
       new THREE.PlaneGeometry(240, 120),
-      new THREE.MeshStandardMaterial({ color: 0xe3cd9a, roughness: 1.0 })
+      sandMat
     );
     sand.rotation.x = -Math.PI / 2;
     sand.position.set(0, 0, 10);
@@ -39,14 +80,46 @@ var buildWorld = (function () {
     group.add(sand);
 
     // Dirt courtyard inside the fort
+    var dirtMat = new THREE.MeshStandardMaterial({ color: 0xb59a6e, map: dirtTex || null, roughness: 1.0 });
     var dirt = new THREE.Mesh(
       new THREE.PlaneGeometry(40, 28),
-      new THREE.MeshStandardMaterial({ color: 0xb59a6e, roughness: 1.0 })
+      dirtMat
     );
     dirt.rotation.x = -Math.PI / 2;
     dirt.position.set(0, 0.02, 24);
     dirt.receiveShadow = true;
     group.add(dirt);
+
+    // --- Sculpted Coastal Cliffs / Headlands framing the estuary ---
+    var cliffMat = new THREE.MeshStandardMaterial({ color: 0x6b6254, roughness: 0.96 });
+    var cliffCapMat = new THREE.MeshStandardMaterial({ color: 0x526344, roughness: 0.94 });
+    var cliffGroup = new THREE.Group();
+    cliffGroup.name = 'coastal-cliffs';
+    var cliffDefs = [
+      { x: -78, z: -52, sx: 26, sy: 16, sz: 22, rot: 0.4 },
+      { x: 78, z: -48, sx: 28, sy: 18, sz: 24, rot: -0.5 },
+      { x: -94, z: 10, sx: 24, sy: 14, sz: 28, rot: 0.8 },
+      { x: 96, z: 14, sx: 26, sy: 15, sz: 26, rot: -0.7 },
+    ];
+    var cliffGeo = new THREE.ConeGeometry(1, 1, 7);
+    for (var cli = 0; cli < cliffDefs.length; cli++) {
+      var cl = cliffDefs[cli];
+      var peak = new THREE.Group();
+      peak.position.set(cl.x, 0, cl.z);
+      peak.rotation.y = cl.rot;
+      var rock = new THREE.Mesh(cliffGeo, cliffMat);
+      rock.scale.set(cl.sx, cl.sy, cl.sz);
+      rock.position.y = cl.sy * 0.42;
+      rock.castShadow = false;
+      rock.receiveShadow = true;
+      var cap = new THREE.Mesh(cliffGeo, cliffCapMat);
+      cap.scale.set(cl.sx * 0.72, cl.sy * 0.56, cl.sz * 0.72);
+      cap.position.set(cl.sx * 0.28, cl.sy * 0.28, cl.sz * 0.14);
+      cap.castShadow = false;
+      peak.add(rock, cap);
+      cliffGroup.add(peak);
+    }
+    group.add(cliffGroup);
 
     // --- Sea: plane beyond the beach (north, -Z) with transparency ---
     // Waterline at z = -45 so the landing beach (spawns at z -38..-43) is dry.
@@ -336,22 +409,170 @@ var buildWorld = (function () {
       }
     }
 
+    // --- Tactical Beachhead Cover (landed sandbag breastworks & supply crates) ---
+    // Kept in separate `beachCover` & `coverColliders` arrays so fort wall
+    // collider contracts stay untouched while British AI can take real physical cover.
+    var beachCover = [];
+    var coverColliders = [];
+    var coverDefs = [
+      { id: 'cover-w-outer', x: -15, z: -22, rot: 0.14, len: 3.4 },
+      { id: 'cover-w-inner', x: -6.5, z: -13.5, rot: 0.08, len: 3.2 },
+      { id: 'cover-center', x: 0.5, z: -24.5, rot: -0.05, len: 3.6 },
+      { id: 'cover-e-inner', x: 7.5, z: -13.0, rot: -0.10, len: 3.2 },
+      { id: 'cover-e-outer', x: 15.5, z: -21.5, rot: -0.15, len: 3.4 },
+    ];
+    for (var bci = 0; bci < coverDefs.length; bci++) {
+      var cd = coverDefs[bci];
+      var coverGroup = new THREE.Group();
+      coverGroup.position.set(cd.x, 0, cd.z);
+      coverGroup.rotation.y = cd.rot;
+      if (typeof Models.makeSandbagWall === 'function') {
+        var sb = Models.makeSandbagWall(cd.len);
+        sb.scale.set(1, 1.32, 1.25); // ~0.92 m tall: shields kneeling soldiers, clears standing fire
+        coverGroup.add(sb);
+      }
+      if (typeof Models.makePowderBarrel === 'function') {
+        var brl = Models.makePowderBarrel();
+        brl.position.set(cd.len * 0.42, 0, -0.45);
+        coverGroup.add(brl);
+      }
+      group.add(coverGroup);
+      // Cover slots sit on the seaward (-Z) side, shielded from fort fire (+Z).
+      beachCover.push({
+        id: cd.id,
+        x: cd.x,
+        z: cd.z,
+        radius: cd.len * 0.5,
+        mesh: coverGroup,
+        slots: [
+          { x: cd.x - 0.85, z: cd.z - 1.05 },
+          { x: cd.x + 0.85, z: cd.z - 1.05 },
+        ],
+      });
+      coverColliders.push({
+        x: cd.x,
+        y: 0.46,
+        z: cd.z,
+        angle: cd.rot,
+        length: cd.len,
+        thickness: 0.72,
+        height: 0.92,
+      });
+    }
+
+    // --- Explosive Powder Barrels on the landing beach (shoot to detonate!) ---
+    var explosiveBarrels = [];
+    var expBarrelCoords = [
+      { id: 'barrel-w1', x: -11.4, z: -19.5 },
+      { id: 'barrel-w2', x: -2.4, z: -14.8 },
+      { id: 'barrel-e1', x: 4.5, z: -16.2 },
+      { id: 'barrel-e2', x: 12.2, z: -19.0 },
+    ];
+    var expBandMat = new THREE.MeshStandardMaterial({ color: 0xb8221e, roughness: 0.55, emissive: 0x3a0908, emissiveIntensity: 0.45 });
+    var expBandGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.34, 10);
+    var expFuseGeo = new THREE.SphereGeometry(0.08, 6, 5);
+    var expFuseMat = new THREE.MeshBasicMaterial({ color: 0xffaa33 });
+    for (var ebi = 0; ebi < expBarrelCoords.length; ebi++) {
+      var ebc = expBarrelCoords[ebi];
+      var bGroup = new THREE.Group();
+      if (typeof Models.makePowderBarrel === 'function') {
+        bGroup.add(Models.makePowderBarrel());
+      }
+      var redBand = new THREE.Mesh(expBandGeo, expBandMat);
+      redBand.position.y = 0.45;
+      redBand.castShadow = false;
+      var ember = new THREE.Mesh(expFuseGeo, expFuseMat);
+      ember.position.set(0, 0.94, 0);
+      bGroup.add(redBand, ember);
+      bGroup.position.set(ebc.x, 0, ebc.z);
+      bGroup.userData = { type: 'explosive-barrel', id: ebc.id };
+      group.add(bGroup);
+      explosiveBarrels.push({
+        id: ebc.id,
+        x: ebc.x,
+        y: 0.55,
+        z: ebc.z,
+        radius: 0.78,
+        damage: 145,
+        blastRadius: 6.5,
+        exploded: false,
+        mesh: bGroup,
+      });
+    }
+    function resetBarrels() {
+      for (var i = 0; i < explosiveBarrels.length; i++) {
+        explosiveBarrels[i].exploded = false;
+        if (explosiveBarrels[i].mesh) explosiveBarrels[i].mesh.visible = true;
+      }
+    }
+
+    // --- Taku 1859 Iron Mud Stakes (visible only in the Taku Forts theater) ---
+    var takuStakes = new THREE.Group();
+    takuStakes.name = 'taku-stakes';
+    var stakeGeo = new THREE.ConeGeometry(0.11, 1.35, 5);
+    var stakeMat = new THREE.MeshStandardMaterial({ color: 0x3b352f, roughness: 0.75, metalness: 0.45 });
+    for (var sti0 = -22; sti0 <= 22; sti0 += 4) {
+      var stake = new THREE.Mesh(stakeGeo, stakeMat);
+      stake.position.set(sti0 + ((sti0 % 8 === 0) ? 0.6 : -0.6), 0.45, -31 + (Math.abs(sti0) % 5) * 1.1);
+      stake.rotation.x = -0.38;
+      stake.rotation.z = (sti0 % 3 - 1) * 0.14;
+      stake.castShadow = false;
+      takuStakes.add(stake);
+    }
+    takuStakes.visible = false;
+    group.add(takuStakes);
+
+    // --- 5-Battle Visual Themes (Chuenpi, Humen, Canton, Zhenjiang, Taku 1859) ---
+    var MISSION_THEMES = {
+      chuenpi: {
+        sand: 0xdcc492, dirt: 0xb29668, sea: 0x2b74a8, cliff: 0x71685a, cap: 0x566845,
+        sky: 0xa4cee8, fog: 0xa4cee8, hemiSky: 0xd4ebff, hemiGround: 0xe3cc96, sun: 0xfff3da,
+        stakes: false, junks: true, chain: false, gunboatsClose: false, forcedWeather: null,
+      },
+      humen: {
+        sand: 0xe3cd9a, dirt: 0xb59a6e, sea: 0x2a6ea6, cliff: 0x6b6254, cap: 0x526344,
+        sky: 0x9fc7e8, fog: 0x9fc7e8, hemiSky: 0xcfe8ff, hemiGround: 0xe6cf9a, sun: 0xfff2d8,
+        stakes: false, junks: true, chain: true, gunboatsClose: false, forcedWeather: null,
+      },
+      canton: {
+        sand: 0x8f8a66, dirt: 0x7a6b54, sea: 0x3b6672, cliff: 0x555c4a, cap: 0x3f5d39,
+        sky: 0x708090, fog: 0x768696, hemiSky: 0xaab8c6, hemiGround: 0x6c654d, sun: 0xe5e0d4,
+        stakes: false, junks: false, chain: false, gunboatsClose: false, forcedWeather: 'storm',
+      },
+      zhenjiang: {
+        sand: 0xc9a870, dirt: 0xa18356, sea: 0x5a705b, cliff: 0x7a654a, cap: 0x656c3d,
+        sky: 0xe2c391, fog: 0xdcb985, hemiSky: 0xffe4b8, hemiGround: 0xb89660, sun: 0xffd796,
+        stakes: false, junks: true, chain: false, gunboatsClose: false, forcedWeather: null,
+      },
+      taku: {
+        sand: 0x6f6351, dirt: 0x635542, sea: 0x5d6955, cliff: 0x5b5346, cap: 0x4b513e,
+        sky: 0x879088, fog: 0x848c84, hemiSky: 0xbcc4bc, hemiGround: 0x615646, sun: 0xf4e2c2,
+        stakes: true, junks: false, chain: true, gunboatsClose: true, forcedWeather: null,
+      },
+    };
+    var activeThemeId = 'humen';
+
     // --- Dynamic Wave Atmosphere (Day -> Sunset -> Night -> Dawn -> Storm) ---
     var currentAtmosphere = 'day';
     function setAtmosphereForWave(wave) {
       var w = wave || 1;
-      var skyHex = 0x9fc7e8;
-      var fogHex = 0x9fc7e8;
-      var hemiSky = 0xcfe8ff;
-      var hemiGround = 0xe6cf9a;
+      var th = MISSION_THEMES[activeThemeId] || MISSION_THEMES.humen;
+      var skyHex = th.sky;
+      var fogHex = th.fog;
+      var hemiSky = th.hemiSky;
+      var hemiGround = th.hemiGround;
       var hemiInt = 0.85;
-      var sunHex = 0xfff2d8;
+      var sunHex = th.sun;
       var sunInt = 1.1;
       var sunPos = [40, 60, -20];
       var torchBase = 0;
-      currentAtmosphere = 'day';
+      currentAtmosphere = th.forcedWeather || 'day';
 
-      if (w >= 4 && w <= 6) {
+      if (th.forcedWeather === 'storm' && w <= 3) {
+        hemiInt = 0.74;
+        sunInt = 0.85;
+        torchBase = 0.9;
+      } else if (w >= 4 && w <= 6) {
         currentAtmosphere = 'sunset';
         skyHex = 0xd47d58; fogHex = 0xc97b5b;
         hemiSky = 0xffb88c; hemiGround = 0x7d583c; hemiInt = 0.78;
@@ -467,6 +688,132 @@ var buildWorld = (function () {
       village.push(town);
     }
 
+    // --- Active British Naval Targets & Telegraphed Broadsides ---
+    var navalTargets = [
+      { id: 'ship-west', name: 'HMS Melville', takuName: 'HMS Lee', group: ships[0], basePos: { x: -28, z: -95 }, takuPos: { x: -24, z: -64 }, hp: 260, maxHp: 260, hitRadius: 8.5, sunk: false, silencedUntil: 0, sinkDepth: 0 },
+      { id: 'ship-center', name: 'HMS Blenheim', takuName: 'HMS Plover', group: ships[1], basePos: { x: 6, z: -115 }, takuPos: { x: 2, z: -58 }, hp: 320, maxHp: 320, hitRadius: 9.5, sunk: false, silencedUntil: 0, sinkDepth: 0 },
+      { id: 'ship-steamer', name: 'HEIC Nemesis', takuName: 'HMS Kestrel', group: nemesis, basePos: { x: 14, z: -72 }, takuPos: { x: 26, z: -62 }, hp: 240, maxHp: 240, hitRadius: 7.8, sunk: false, silencedUntil: 0, sinkDepth: 0 },
+    ];
+    var navalSalvoCooldown = 11.0;
+    var pendingSalvos = [];
+
+    function resetNavalFleet() {
+      var isTaku = activeThemeId === 'taku';
+      navalSalvoCooldown = isTaku ? 7.5 : 11.0;
+      pendingSalvos.length = 0;
+      for (var i = 0; i < navalTargets.length; i++) {
+        var nt = navalTargets[i];
+        nt.maxHp = isTaku ? 220 : (i === 1 ? 320 : 250);
+        nt.hp = nt.maxHp;
+        nt.sunk = false;
+        nt.silencedUntil = 0;
+        nt.sinkDepth = 0;
+        nt.displayName = isTaku ? nt.takuName : nt.name;
+        var pos = isTaku ? nt.takuPos : nt.basePos;
+        if (nt.group) {
+          nt.group.position.x = pos.x;
+          nt.group.position.z = pos.z;
+          nt.group.rotation.x = 0;
+          nt.group.rotation.z = 0;
+        }
+      }
+    }
+
+    function applyMissionTheme(themeId) {
+      var id = MISSION_THEMES[themeId] ? themeId : 'humen';
+      activeThemeId = id;
+      var th = MISSION_THEMES[id];
+      sandMat.color.setHex(th.sand);
+      dirtMat.color.setHex(th.dirt);
+      if (sea && sea.material && sea.material.color) sea.material.color.setHex(th.sea);
+      cliffMat.color.setHex(th.cliff);
+      cliffCapMat.color.setHex(th.cap);
+      takuStakes.visible = !!th.stakes;
+      for (var ji0 = 0; ji0 < junks.length; ji0++) junks[ji0].visible = !!th.junks;
+      if (chain) chain.visible = !!th.chain;
+      resetBarrels();
+      resetNavalFleet();
+      setAtmosphereForWave(1);
+      return id;
+    }
+
+    function damageShip(ship, dmg, nowTime) {
+      if (!ship || ship.sunk) return { sunk: false, silenced: false };
+      ship.hp = Math.max(0, (ship.hp || 0) - (dmg || 100));
+      var now = nowTime || 0;
+      if (ship.hp <= 0) {
+        if (activeThemeId === 'taku') {
+          ship.sunk = true;
+          return { sunk: true, silenced: true, name: ship.displayName || ship.name };
+        }
+        ship.silencedUntil = now + 45;
+        ship.hp = Math.round(ship.maxHp * 0.4);
+        return { sunk: false, silenced: true, name: ship.displayName || ship.name };
+      }
+      return { sunk: false, silenced: false, name: ship.displayName || ship.name };
+    }
+
+    function updateNavalCombat(dt, ctx) {
+      if (!ctx || !ctx.playing) return;
+      var now = ctx.time || 0;
+      var wave = ctx.wave || 1;
+      // Resolve telegraphed incoming shells.
+      for (var pi = pendingSalvos.length - 1; pi >= 0; pi--) {
+        var sv = pendingSalvos[pi];
+        sv.remaining -= dt;
+        if (sv.remaining <= 0) {
+          pendingSalvos.splice(pi, 1);
+          if (typeof ctx.onNavalImpact === 'function') ctx.onNavalImpact(sv.ship, sv.target);
+        }
+      }
+
+      if (wave < 2 && activeThemeId !== 'taku') return;
+      navalSalvoCooldown -= dt;
+      if (navalSalvoCooldown > 0) return;
+
+      var activeShips = [];
+      for (var si = 0; si < navalTargets.length; si++) {
+        var sh = navalTargets[si];
+        if (!sh.sunk && (sh.silencedUntil || 0) <= now) activeShips.push(sh);
+      }
+      if (!activeShips.length) {
+        navalSalvoCooldown = 6.0;
+        return;
+      }
+
+      var shooter = activeShips[Math.floor(Math.random() * activeShips.length)];
+      var interval = activeThemeId === 'taku' ? Math.max(8.5, 13.5 - wave * 0.8) : Math.max(11.0, 17.5 - wave * 0.7);
+      navalSalvoCooldown = interval;
+      // Aim near the north parapet / courtyard or splash dramatically on the beach.
+      var hitFort = Math.random() < 0.65;
+      var target = {
+        x: (Math.random() * 2 - 1) * (hitFort ? 14 : 20),
+        y: 0.15,
+        z: hitFort ? (7 + Math.random() * 11) : (-8 - Math.random() * 16),
+      };
+      var warnSec = 1.4;
+      pendingSalvos.push({ ship: shooter, target: target, remaining: warnSec });
+      if (typeof ctx.onNavalTelegraph === 'function') {
+        ctx.onNavalTelegraph(shooter, target, warnSec);
+      }
+    }
+
+    function getActiveNavalThreat() {
+      if (activeThemeId !== 'taku') return null;
+      for (var i = 0; i < navalTargets.length; i++) {
+        var nt = navalTargets[i];
+        if (!nt.sunk && nt.hp > 0) {
+          return {
+            label: 'Cañonera ' + (nt.displayName || nt.takuName),
+            hp: nt.hp,
+            maxHp: nt.maxHp,
+            kind: 'gunboat',
+          };
+        }
+      }
+      return null;
+    }
+
     function update(a, b) {
       var dt = typeof b === 'number' ? a : 0.016;
       var t = typeof b === 'number' ? b : (typeof a === 'number' ? a : 0);
@@ -482,17 +829,26 @@ var buildWorld = (function () {
         seaPos.needsUpdate = true;
       }
 
-      // Rocking fleet (British ships, Nemesis steamer, Qing war junks)
+      // Rocking fleet (British ships, Nemesis steamer, Qing war junks) + sinking animation
+      for (var nti = 0; nti < navalTargets.length; nti++) {
+        var nt = navalTargets[nti];
+        if (nt.sunk && nt.sinkDepth < 3.6) {
+          nt.sinkDepth = Math.min(3.6, nt.sinkDepth + dt * 0.65);
+        }
+      }
       for (var si2 = 0; si2 < ships.length; si2++) {
         var sh = ships[si2];
-        sh.position.y = (sh.userData.baseY || -0.5) + Math.sin(t * 0.8 + si2 * 1.3) * 0.18;
-        sh.rotation.z = Math.sin(t * 0.65 + si2) * 0.028;
-        sh.rotation.x = Math.cos(t * 0.55 + si2 * 0.7) * 0.016;
+        var ntMatch = si2 < 2 ? navalTargets[si2] : null;
+        var sinkY = ntMatch ? ntMatch.sinkDepth : 0;
+        sh.position.y = (sh.userData.baseY || -0.5) - sinkY + Math.sin(t * 0.8 + si2 * 1.3) * 0.18;
+        sh.rotation.z = Math.sin(t * 0.65 + si2) * 0.028 + sinkY * 0.12;
+        sh.rotation.x = Math.cos(t * 0.55 + si2 * 0.7) * 0.016 + sinkY * 0.06;
       }
       for (var sti = 0; sti < steamers.length; sti++) {
         var st = steamers[sti];
-        st.position.y = -0.35 + Math.sin(t * 1.05 + sti) * 0.14;
-        st.rotation.z = Math.sin(t * 0.8 + sti) * 0.022;
+        var stSink = (sti === 0 && navalTargets[2]) ? navalTargets[2].sinkDepth : 0;
+        st.position.y = -0.35 - stSink + Math.sin(t * 1.05 + sti) * 0.14;
+        st.rotation.z = Math.sin(t * 0.8 + sti) * 0.022 + stSink * 0.14;
       }
       for (var ji = 0; ji < junks.length; ji++) {
         var jk = junks[ji];
@@ -564,6 +920,18 @@ var buildWorld = (function () {
       flags: flags,
       firingSteps: firingSteps,
       stepColliders: stepColliders,
+      beachCover: beachCover,
+      coverColliders: coverColliders,
+      explosiveBarrels: explosiveBarrels,
+      resetBarrels: resetBarrels,
+      takuStakes: takuStakes,
+      navalTargets: navalTargets,
+      resetNavalFleet: resetNavalFleet,
+      damageShip: damageShip,
+      updateNavalCombat: updateNavalCombat,
+      getActiveNavalThreat: getActiveNavalThreat,
+      applyMissionTheme: applyMissionTheme,
+      getThemeId: function () { return activeThemeId; },
       torches: torches,
       medicalStations: medicalStations,
       ladders: ladders,

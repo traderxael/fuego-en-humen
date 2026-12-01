@@ -101,7 +101,9 @@ var GamePhysics = (function () {
     });
     cworld.addBody(ground);
 
-    var colliders = ((world && world.colliders) || []).concat((world && world.stepColliders) || []);
+    var colliders = ((world && world.colliders) || [])
+      .concat((world && world.stepColliders) || [])
+      .concat((world && world.coverColliders) || []);
     for (var i = 0; i < colliders.length; i++) {
       var d = colliders[i];
       var wall = new C.Body({
@@ -399,6 +401,41 @@ var GamePhysics = (function () {
       return proj;
     }
 
+    function fireGrenade(opts) {
+      opts = opts || {};
+      if (!opts.from || !opts.dir) return null;
+      var speed = opts.speed || 23;
+      var owner = opts.owner === 'enemy' ? 'enemy' : 'player';
+      var from = plain(opts.from);
+      var dLen = Math.hypot(opts.dir.x, opts.dir.y, opts.dir.z) || 1;
+      var dx = opts.dir.x / dLen;
+      var dy = opts.dir.y / dLen;
+      var dz = opts.dir.z / dLen;
+      var lobUp = dy < 0.35 ? 3.8 : 1.5;
+      var proj = {
+        kind: 'grenade',
+        owner: owner,
+        origin: plain(from),
+        pos: from,
+        vel: { x: dx * speed, y: dy * speed + lobUp, z: dz * speed },
+        gravityScale: 1.0,
+        damage: opts.damage || 115,
+        blastRadius: opts.blastRadius || 5.8,
+        blastDamage: opts.blastDamage || 25,
+        fortDamage: 0,
+        bounces: 2,
+        radius: 0.16,
+        life: opts.fuse || 2.2,
+        mask: GROUP.WORLD | GROUP.ENEMY,
+        trail: effects && typeof effects.trail === 'function' ? effects.trail(from, 'rocket') : null,
+        mesh: effects && typeof effects.grenadeMesh === 'function'
+          ? effects.grenadeMesh(from)
+          : (effects && typeof effects.cannonball === 'function' ? effects.cannonball(from) : null),
+      };
+      projectiles.push(proj);
+      return proj;
+    }
+
     function disposeProjectile(proj) {
       if (proj.trail) proj.trail.dispose();
       if (proj.mesh) {
@@ -480,6 +517,7 @@ var GamePhysics = (function () {
 
     function hitEnemiesInRadius(proj, point, ctx) {
       if (typeof ctx.onEnemyHit !== 'function') return;
+      var hitKind = proj.kind === 'grenade' ? 'grenade' : (proj.kind === 'barrel' ? 'barrel' : 'cannon');
       for (var i = 0; i < entries.length; i++) {
         var e = entries[i];
         if (!e.alive) continue;
@@ -497,18 +535,69 @@ var GamePhysics = (function () {
           b.velocity.z += (dz / dl) * 5 * f;
           b.velocity.y += 1.6 * f;
         }
-        ctx.onEnemyHit(e.pivot, dmg, point, { x: 0, y: 1, z: 0 }, 'cannon');
+        ctx.onEnemyHit(e.pivot, dmg, point, { x: 0, y: 1, z: 0 }, hitKind);
+      }
+    }
+
+    function detonateBarrel(barrel, ctx) {
+      if (!barrel || barrel.exploded) return;
+      barrel.exploded = true;
+      if (barrel.mesh) barrel.mesh.visible = false;
+      var bp = { x: barrel.x, y: (barrel.y || 0.55) + 0.1, z: barrel.z };
+      var blastProj = {
+        kind: 'barrel',
+        owner: 'player',
+        damage: barrel.damage || 140,
+        blastRadius: barrel.blastRadius || 6.5,
+      };
+      if (effects && typeof effects.explosion === 'function') {
+        effects.explosion(bp, { normal: { x: 0, y: 1, z: 0 }, kind: 'cannon', big: true });
+      }
+      if (effects && typeof effects.addCrater === 'function') {
+        effects.addCrater(bp, 2.3);
+      }
+      spawnDebris(bp, { x: 0, y: 1, z: 0 }, 10);
+      hitEnemiesInRadius(blastProj, bp, ctx);
+      if (typeof ctx.onBarrelExplode === 'function') ctx.onBarrelExplode(barrel, bp);
+      if (typeof ctx.onExplosion === 'function') ctx.onExplosion(bp, 'player', 'barrel');
+      // Chain-detonate nearby powder barrels within blast radius.
+      if (world && Array.isArray(world.explosiveBarrels)) {
+        for (var j = 0; j < world.explosiveBarrels.length; j++) {
+          var other = world.explosiveBarrels[j];
+          if (!other || other.exploded) continue;
+          if (Math.hypot(other.x - bp.x, other.z - bp.z) <= blastProj.blastRadius) {
+            detonateBarrel(other, ctx);
+          }
+        }
       }
     }
 
     function explode(proj, point, normal, ctx) {
+      var isWater = point && point.y <= 0.15 && point.z < -46;
       if (effects) {
-        if (typeof effects.explosion === 'function') effects.explosion(point, { normal: normal, kind: proj.kind, big: proj.owner === 'player' });
+        if (isWater && typeof effects.waterSplash === 'function') {
+          effects.waterSplash(point);
+        } else {
+          if (typeof effects.explosion === 'function') {
+            effects.explosion(point, { normal: normal, kind: proj.kind, big: proj.owner === 'player' || proj.kind === 'grenade' });
+          }
+          if (typeof effects.addCrater === 'function' && point && point.y <= 1.2 && point.z >= -46) {
+            effects.addCrater(point, proj.kind === 'grenade' ? 1.85 : 1.55);
+          }
+        }
       }
-      if (typeof ctx.onExplosion === 'function') ctx.onExplosion(point, proj.owner);
-      spawnDebris(point, normal, proj.owner === 'player' ? 9 : 6);
+      if (typeof ctx.onExplosion === 'function') ctx.onExplosion(point, proj.owner, proj.kind);
+      if (!isWater) spawnDebris(point, normal, proj.owner === 'player' ? 9 : 6);
       if (proj.owner === 'player') {
         hitEnemiesInRadius(proj, point, ctx);
+        if (world && Array.isArray(world.explosiveBarrels)) {
+          for (var bi = 0; bi < world.explosiveBarrels.length; bi++) {
+            var b = world.explosiveBarrels[bi];
+            if (b && !b.exploded && Math.hypot(b.x - point.x, b.z - point.z) <= (proj.blastRadius || 5.5)) {
+              detonateBarrel(b, ctx);
+            }
+          }
+        }
         return;
       }
       if (inFort(point) && typeof ctx.onFortImpact === 'function') {
@@ -521,6 +610,63 @@ var GamePhysics = (function () {
       }
     }
 
+    function segmentHitsSphere(a, b, cx, cy, cz, r) {
+      var abx = b.x - a.x;
+      var aby = b.y - a.y;
+      var abz = b.z - a.z;
+      var abLenSq = abx * abx + aby * aby + abz * abz;
+      var t = 0;
+      if (abLenSq > 1e-9) {
+        t = ((cx - a.x) * abx + (cy - a.y) * aby + (cz - a.z) * abz) / abLenSq;
+        t = Math.max(0, Math.min(1, t));
+      }
+      var px = a.x + abx * t;
+      var py = a.y + aby * t;
+      var pz = a.z + abz * t;
+      var d = Math.hypot(px - cx, py - cy, pz - cz);
+      return d <= r ? { x: px, y: py, z: pz } : null;
+    }
+
+    function checkSpecialTargets(proj, prev, next, ctx) {
+      if (proj.owner === 'player' && world && Array.isArray(world.explosiveBarrels)) {
+        for (var bi = 0; bi < world.explosiveBarrels.length; bi++) {
+          var barrel = world.explosiveBarrels[bi];
+          if (!barrel || barrel.exploded) continue;
+          var hitP = segmentHitsSphere(prev, next, barrel.x, barrel.y || 0.55, barrel.z, barrel.radius || 0.72);
+          if (hitP) {
+            detonateBarrel(barrel, ctx);
+            return true;
+          }
+        }
+      }
+      if (proj.owner === 'player' && proj.kind === 'cannon' && world && Array.isArray(world.navalTargets)) {
+        for (var si = 0; si < world.navalTargets.length; si++) {
+          var ship = world.navalTargets[si];
+          if (!ship || ship.sunk || (ship.group && !ship.group.visible)) continue;
+          var sx = ship.group ? ship.group.position.x : ship.x;
+          var sz = ship.group ? ship.group.position.z : ship.z;
+          var shHit = segmentHitsSphere(prev, next, sx, 2.5, sz, ship.hitRadius || 7.5);
+          if (shHit) {
+            explode(proj, shHit, { x: 0, y: 1, z: 0 }, ctx);
+            if (typeof ctx.onShipHit === 'function') ctx.onShipHit(ship, proj.damage || 135, shHit);
+            return true;
+          }
+        }
+      }
+      if (proj.owner === 'enemy' && proj.kind === 'musket' && !proj.whizzed && typeof ctx.onBulletWhiz === 'function') {
+        var pp = playerBody.position;
+        var near = segmentHitsSphere(prev, next, pp.x, pp.y + 0.65, pp.z, 2.5);
+        if (near) {
+          var hitDirect = segmentHitsSphere(prev, next, pp.x, pp.y + 0.55, pp.z, 0.52);
+          if (!hitDirect) {
+            proj.whizzed = true;
+            ctx.onBulletWhiz(near);
+          }
+        }
+      }
+      return false;
+    }
+
     function handleHit(proj, index, result, ctx) {
       var body = result.body;
       var point = result.hitPointWorld
@@ -531,6 +677,29 @@ var GamePhysics = (function () {
         : { x: 0, y: 1, z: 0 };
       var dir = normalizeDir(proj.vel);
       var entry = body ? bodyToEntry.get(body.id) : null;
+
+      if (proj.kind === 'grenade') {
+        if (entry || (proj.bounces || 0) <= 0) {
+          explode(proj, point, normal, ctx);
+          disposeProjectile(proj);
+          projectiles.splice(index, 1);
+          return;
+        }
+        // Damped bounce off ground/parapet and shorten remaining fuse.
+        var dot = proj.vel.x * normal.x + proj.vel.y * normal.y + proj.vel.z * normal.z;
+        proj.vel.x = (proj.vel.x - 2 * dot * normal.x) * 0.42;
+        proj.vel.y = Math.max(1.2, (proj.vel.y - 2 * dot * normal.y) * 0.42);
+        proj.vel.z = (proj.vel.z - 2 * dot * normal.z) * 0.42;
+        proj.pos = {
+          x: point.x + normal.x * 0.14,
+          y: Math.max(0.14, point.y + normal.y * 0.14),
+          z: point.z + normal.z * 0.14,
+        };
+        proj.bounces -= 1;
+        proj.life = Math.min(proj.life, 0.72);
+        if (proj.mesh) proj.mesh.position.set(proj.pos.x, proj.pos.y, proj.pos.z);
+        return;
+      }
 
       if (proj.kind === 'cannon' || proj.kind === 'rocket') {
         if (!entry && body !== playerBody && typeof ctx.onWorldImpact === 'function') {
@@ -574,6 +743,9 @@ var GamePhysics = (function () {
         var proj = projectiles[i];
         proj.life -= dt;
         if (proj.life <= 0) {
+          if (proj.kind === 'grenade') {
+            explode(proj, proj.pos, { x: 0, y: 1, z: 0 }, ctx);
+          }
           disposeProjectile(proj);
           projectiles.splice(i, 1);
           continue;
@@ -586,6 +758,13 @@ var GamePhysics = (function () {
           y: proj.pos.y + proj.vel.y * dt,
           z: proj.pos.z + proj.vel.z * dt,
         };
+
+        if (checkSpecialTargets(proj, prev, next, ctx)) {
+          disposeProjectile(proj);
+          projectiles.splice(i, 1);
+          continue;
+        }
+
         var segLen = Math.hypot(next.x - prev.x, next.y - prev.y, next.z - prev.z);
         var steps = Math.max(1, Math.ceil(segLen / MAX_SEGMENT));
         var hit = null;
@@ -653,6 +832,8 @@ var GamePhysics = (function () {
       fireShotgun: fireShotgun,
       fireRocket: fireRocket,
       fireCannon: fireCannon,
+      fireGrenade: fireGrenade,
+      detonateBarrel: detonateBarrel,
       spawnDebris: spawnDebris,
       step: step,
       getStats: getStats,
