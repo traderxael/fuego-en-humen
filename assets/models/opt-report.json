@@ -1,0 +1,97 @@
+{
+  "report": [
+    {
+      "file": "cannon-bronze-humen.glb",
+      "before": 4670468,
+      "after": 1288560,
+      "reduction_pct": 72.41,
+      "valid": true
+    },
+    {
+      "file": "humen-1839-opium.glb",
+      "before": 559640,
+      "after": 422100,
+      "reduction_pct": 24.58,
+      "valid": true
+    },
+    {
+      "file": "humen-assault-breach.glb",
+      "before": 685960,
+      "after": 617324,
+      "reduction_pct": 10.01,
+      "valid": true
+    },
+    {
+      "file": "humen-fall-memorial.glb",
+      "before": 584936,
+      "after": 527728,
+      "reduction_pct": 9.78,
+      "valid": true
+    },
+    {
+      "file": "humen-squadron-bogue.glb",
+      "before": 599288,
+      "after": 443796,
+      "reduction_pct": 25.95,
+      "valid": true
+    },
+    {
+      "file": "guan-tianpei-rigged.glb",
+      "before": 1577736,
+      "after": 1511492,
+      "reduction_pct": 4.2,
+      "valid": true
+    },
+    {
+      "file": "arch.glb",
+      "before": 240092,
+      "after": 237860,
+      "reduction_pct": 0.93,
+      "valid": true
+    },
+    {
+      "file": "column.glb",
+      "before": 30328,
+      "after": 29380,
+      "reduction_pct": 3.13,
+      "valid": true
+    },
+    {
+      "file": "katana.glb",
+      "before": 78636,
+      "after": 77040,
+      "reduction_pct": 2.03,
+      "valid": true
+    },
+    {
+      "file": "torch.glb",
+      "before": 23492,
+      "after": 22824,
+      "reduction_pct": 2.84,
+      "valid": true
+    },
+    {
+      "file": "qing-soldier-rigged.glb",
+      "before": 882456,
+      "after": 838872,
+      "reduction_pct": 4.94,
+      "valid": true
+    },
+    {
+      "file": "soldado-britanico-1841-rigged.glb",
+      "before": 5852680,
+      "after": 5537032,
+      "reduction_pct": 5.39,
+      "valid": true
+    },
+    {
+      "file": "trabuco-qing.glb",
+      "before": 2900144,
+      "after": 410444,
+      "reduction_pct": 85.85,
+      "valid": true
+    }
+  ],
+  "tests_tail": "  duration_ms: 67.474897\n  type: 'test'\n  ...\n1..129\n# tests 129\n# suites 0\n# pass 129\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 4706.019046",
+  "tests_ok": true
+}
